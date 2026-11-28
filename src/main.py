@@ -1,0 +1,393 @@
+"""Agentware entry point (person D): `python -m src.main`.
+
+Reads the PR event, builds the tools, guard, tracer and kill switch, and calls
+run_agent(). Each part comes from its owner's package when it exists:
+
+    run_agent           src.agent   (A)
+    Guard, KillSwitch   src.safety  (C)
+    JsonlTracer         src.safety  (C)
+    tools               src.tools   (B)
+
+Until A's and C's parts reach master, the small fakes below stand in for them.
+A fake is used only when the real part cannot be imported. If a real part
+imports but fails to start, the run fails closed instead of falling back to a
+more permissive fake.
+
+    MOCK=1 python -m src.main --fixture lint      # fixtures, no keys
+    python -m src.main                            # in GitHub Actions (MOCK=0)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import secrets
+import sys
+from dataclasses import asdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+from src.contracts import Guard, KillSwitch, PREvent, RunResult, Tool, ToolCall, Tracer
+
+RunAgent = Callable[[PREvent, list, Guard, Tracer, KillSwitch], RunResult]
+
+DEFAULT_TRACE_DIR = "traces"
+PROTECTED_BRANCHES = {"main", "master"}
+SECRET_ENV_VARS = ("GROQ_API_KEY", "GITHUB_TOKEN")
+_MAX_TRACE_STR = 2000
+
+
+# --------------------------------------------------------------------------- env
+
+
+def load_dotenv(path: str | os.PathLike[str] = ".env", environ: dict | None = None) -> int:
+    """Load KEY=VALUE lines from a .env file into environ. Never overrides a set variable.
+
+    Returns the number of variables set. A missing file is fine (CI has none).
+    """
+    env = os.environ if environ is None else environ
+    p = Path(path)
+    if not p.is_file():
+        return 0
+    count = 0
+    for raw in p.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):]
+        key, _, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        elif " #" in value:
+            value = value.split(" #", 1)[0].rstrip()
+        if key and key not in env:
+            env[key] = value
+            count += 1
+    return count
+
+
+def is_mock(environ: Mapping[str, str] | None = None) -> bool:
+    env = os.environ if environ is None else environ
+    return env.get("MOCK", "0") == "1"
+
+
+# ------------------------------------------------------------------------- event
+
+
+def event_from_payload(payload: dict, environ: Mapping[str, str] | None = None) -> PREvent:
+    """Build a PREvent from a GitHub `pull_request` webhook payload.
+
+    Uses pull_request.head.sha, never GITHUB_SHA (that is the merge commit).
+    """
+    env = os.environ if environ is None else environ
+    pr = payload["pull_request"]
+    repo = (pr.get("base", {}).get("repo") or {}).get("full_name") or env.get("GITHUB_REPOSITORY", "")
+    if not repo:
+        raise ValueError("cannot tell the repo: no pull_request.base.repo.full_name or GITHUB_REPOSITORY")
+    return PREvent(
+        repo=repo,
+        pr_number=int(payload.get("number") or pr["number"]),
+        head_branch=pr["head"]["ref"],
+        base_branch=pr["base"]["ref"],
+        head_sha=pr["head"]["sha"],
+    )
+
+
+def load_event(
+    environ: Mapping[str, str] | None = None,
+    *,
+    event_path: str | None = None,
+    mock: bool | None = None,
+    fixture: str | None = None,
+) -> PREvent:
+    """The PR event for this run.
+
+    1. A webhook payload (event_path, else GITHUB_EVENT_PATH) with a pull_request.
+    2. Otherwise, in mock mode, the event that matches the mock fixture.
+    3. Otherwise an error: real mode needs a real PR.
+    """
+    env = os.environ if environ is None else environ
+    mock = is_mock(env) if mock is None else mock
+    path = event_path or env.get("GITHUB_EVENT_PATH")
+    if path and Path(path).is_file():
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+        if isinstance(payload, dict) and "pull_request" in payload:
+            return event_from_payload(payload, env)
+    if mock:
+        from src.tools import mock_event
+
+        return mock_event(fixture)
+    raise ValueError(
+        "no pull_request event found (set GITHUB_EVENT_PATH to a PR webhook payload, "
+        "or run with MOCK=1 / --mock to use a fixture)"
+    )
+
+
+def new_run_id() -> str:
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+    return f"r_{stamp}_{secrets.token_hex(3)}"
+
+
+# ------------------------------------------------------------------------- fakes
+# Stand-ins for A's and C's parts, used only until the real ones are importable.
+
+
+def _redact(value: Any, known: tuple[str, ...]) -> Any:
+    if isinstance(value, str):
+        for s in known:
+            value = value.replace(s, "[REDACTED]")
+        return value if len(value) <= _MAX_TRACE_STR else value[:_MAX_TRACE_STR] + "...[truncated]"
+    if isinstance(value, dict):
+        return {k: _redact(v, known) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_redact(v, known) for v in value]
+    return value
+
+
+class FakeTracer:
+    """Minimal Tracer: one JSON object per line in <trace_dir>/<run_id>.jsonl.
+
+    Redacts the values of known secret env vars and truncates long strings.
+    """
+
+    def __init__(self, trace_dir: str | os.PathLike[str] = DEFAULT_TRACE_DIR,
+                 environ: Mapping[str, str] | None = None) -> None:
+        env = os.environ if environ is None else environ
+        self.trace_dir = Path(trace_dir)
+        self._known = tuple(v for v in (env.get(k, "") for k in SECRET_ENV_VARS) if len(v) >= 8)
+
+    def path_for(self, run_id: str) -> Path:
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", run_id) or "run"
+        return self.trace_dir / f"{safe}.jsonl"
+
+    def emit(self, run_id: str, type: str, payload: dict) -> None:
+        self.trace_dir.mkdir(parents=True, exist_ok=True)
+        event = {
+            "run_id": run_id,
+            "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
+            "type": type,
+            "payload": _redact(payload, self._known),
+        }
+        with self.path_for(run_id).open("a", encoding="utf-8") as f:
+            f.write(json.dumps(event, default=str) + "\n")
+
+
+class FakeGuard:
+    """Allows everything except pushing to main/master or the PR's base branch."""
+
+    def __init__(self, event: PREvent) -> None:
+        self.event = event
+
+    def check(self, call: ToolCall) -> tuple[bool, str]:
+        if call.name == "push_fix":
+            protected = PROTECTED_BRANCHES | {self.event.base_branch}
+            if self.event.head_branch in protected:
+                return False, f"push_fix refused: head branch '{self.event.head_branch}' is protected"
+        return True, "ok"
+
+
+class FakeKillSwitch:
+    """Killed when <trace_dir>/<run_id>.kill or <trace_dir>/STOP.kill exists."""
+
+    def __init__(self, trace_dir: str | os.PathLike[str] = DEFAULT_TRACE_DIR) -> None:
+        self.trace_dir = Path(trace_dir)
+
+    def is_killed(self, run_id: str) -> bool:
+        return (self.trace_dir / f"{run_id}.kill").exists() or (self.trace_dir / "STOP.kill").exists()
+
+
+def fake_run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer,
+                   kill: KillSwitch, run_id: str | None = None) -> RunResult:
+    """A scripted, LLM-free agent: read the diff, run the tests, post one summary.
+
+    Follows the contract's safety rule for every call: guard.check, then
+    kill.is_killed, then a trace event before and after the call.
+    """
+    run_id = run_id or os.environ.get("AGENTWARE_RUN_ID") or new_run_id()
+    by_name = {t.name: t for t in tools}
+    result = RunResult(run_id=run_id, status="done", summary="")
+
+    def call(name: str, args: dict) -> Any:
+        tc = ToolCall(run_id=run_id, name=name, args=args)
+        allowed, reason = guard.check(tc)
+        if not allowed:
+            tracer.emit(run_id, "guard_block", {"name": name, "args": args, "reason": reason})
+            raise _Stop("stopped", f"guard blocked {name}: {reason}")
+        if kill.is_killed(run_id):
+            tracer.emit(run_id, "kill", {"before": name})
+            raise _Stop("killed", f"kill switch fired before {name}")
+        tracer.emit(run_id, "tool_call", {"name": name, "args": args})
+        res = by_name[name].run(args)
+        tracer.emit(run_id, "tool_result", {"name": name, "ok": res.ok, "data": res.data, "error": res.error})
+        if not res.ok:
+            raise _Stop("stopped", f"{name} failed: {res.error}")
+        return res.data
+
+    try:
+        diff = call("get_pr_diff", {})
+        tests = call("run_tests", {})
+        passed = bool(tests.get("passed"))
+        files = diff.get("files", [])
+        tracer.emit(run_id, "decide", {"action": "summary", "tests_passed": passed})
+        body = (
+            "**Agentware (scripted placeholder agent)**\n\n"
+            f"- Files changed: {', '.join(f'`{f}`' for f in files) or 'none'}\n"
+            f"- Tests: {'passed' if passed else 'FAILED'} ({tests.get('summary', '')})\n"
+        )
+        call("post_summary", {"body": body})
+        result.comments_posted = 1
+        result.summary = f"reviewed {len(files)} file(s); tests {'passed' if passed else 'failed'}"
+    except _Stop as stop:
+        result.status, result.summary = stop.status, stop.reason
+    tracer.emit(run_id, "done", {"status": result.status, "summary": result.summary})
+    return result
+
+
+class _Stop(Exception):
+    def __init__(self, status: str, reason: str) -> None:
+        super().__init__(reason)
+        self.status, self.reason = status, reason
+
+
+# --------------------------------------------------------------------- resolvers
+# Each returns (part, note). A fake is used only on ImportError/AttributeError,
+# i.e. while the owner's code is not on this branch yet.
+
+
+def resolve_run_agent() -> tuple[RunAgent, str]:
+    try:
+        from src.agent import run_agent  # type: ignore[attr-defined]
+    except (ImportError, AttributeError):
+        return fake_run_agent, "run_agent: fake (src.agent.run_agent not found)"
+    return run_agent, "run_agent: src.agent"
+
+
+def resolve_tracer(trace_dir: str | os.PathLike[str]) -> tuple[Tracer, str]:
+    try:
+        from src.safety import JsonlTracer  # type: ignore[attr-defined]
+    except (ImportError, AttributeError):
+        return FakeTracer(trace_dir), "tracer: fake (src.safety.JsonlTracer not found)"
+    return JsonlTracer(trace_dir), "tracer: src.safety.JsonlTracer"
+
+
+def resolve_guard(event: PREvent) -> tuple[Guard, str]:
+    try:
+        from src.safety import Guard as RealGuard  # type: ignore[attr-defined]
+    except (ImportError, AttributeError):
+        return FakeGuard(event), "guard: fake (src.safety.Guard not found)"
+    return RealGuard(event), "guard: src.safety.Guard"
+
+
+def resolve_kill(trace_dir: str | os.PathLike[str]) -> tuple[KillSwitch, str]:
+    try:
+        from src.safety import KillSwitch as RealKillSwitch  # type: ignore[attr-defined]
+    except (ImportError, AttributeError):
+        return FakeKillSwitch(trace_dir), "kill: fake (src.safety.KillSwitch not found)"
+    return RealKillSwitch(), "kill: src.safety.KillSwitch"
+
+
+# --------------------------------------------------------------------------- run
+
+
+def run(
+    event: PREvent,
+    *,
+    mock: bool | None = None,
+    fixture: str | None = None,
+    trace_dir: str | os.PathLike[str] | None = None,
+    run_id: str | None = None,
+    tools: list[Tool] | None = None,
+    guard: Guard | None = None,
+    tracer: Tracer | None = None,
+    kill: KillSwitch | None = None,
+    run_agent: RunAgent | None = None,
+) -> RunResult:
+    """Wire everything up and run the agent once. Never raises: errors become 'failed'.
+
+    Any part can be passed in (tests do); the rest are resolved as above.
+    """
+    trace_dir = trace_dir or os.environ.get("AGENTWARE_TRACE_DIR") or DEFAULT_TRACE_DIR
+    run_id = run_id or new_run_id()
+    # Shared with the agent so its trace and kill checks use the same run id.
+    os.environ["AGENTWARE_RUN_ID"] = run_id
+    notes: list[str] = []
+
+    if tracer is None:
+        try:
+            tracer, note = resolve_tracer(trace_dir)
+            notes.append(note)
+        except Exception as exc:  # a broken tracer must not hide the run: fall back, loudly
+            tracer = FakeTracer(trace_dir)
+            notes.append(f"tracer: fake (src.safety.JsonlTracer failed: {type(exc).__name__}: {exc})")
+
+    try:
+        if guard is None:
+            guard, note = resolve_guard(event)
+            notes.append(note)
+        if kill is None:
+            kill, note = resolve_kill(trace_dir)
+            notes.append(note)
+        if run_agent is None:
+            run_agent, note = resolve_run_agent()
+            notes.append(note)
+        if tools is None:
+            from src.tools import build_tools
+
+            tools = build_tools(event, mock=mock, fixture=fixture)
+        tracer.emit(run_id, "observe", {"event": asdict(event), "mock": bool(mock), "wiring": notes})
+        result = run_agent(event, tools, guard, tracer, kill)
+    except Exception as exc:  # fail closed, but always leave a trace
+        reason = f"{type(exc).__name__}: {exc}"
+        try:
+            tracer.emit(run_id, "error", {"error": reason, "wiring": notes})
+        except Exception:
+            pass
+        return RunResult(run_id=run_id, status="failed", summary=reason, notes=notes)
+
+    if not isinstance(result, RunResult):
+        return RunResult(run_id=run_id, status="failed",
+                         summary=f"run_agent returned {type(result).__name__}, not RunResult", notes=notes)
+    result.notes = notes + list(result.notes)
+    return result
+
+
+# -------------------------------------------------------------------------- main
+
+
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(prog="python -m src.main", description="Run the Agentware PR agent once.")
+    p.add_argument("--mock", action="store_true", help="use fixtures, no keys (same as MOCK=1)")
+    p.add_argument("--fixture", help="mock scenario name (risky, lint, broken_build) or JSON path")
+    p.add_argument("--event", help="path to a pull_request webhook payload (default: GITHUB_EVENT_PATH)")
+    p.add_argument("--trace-dir", help=f"where traces go (default: AGENTWARE_TRACE_DIR or {DEFAULT_TRACE_DIR})")
+    return p.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    load_dotenv()
+    if args.mock:
+        os.environ["MOCK"] = "1"
+    mock = is_mock()
+    trace_dir = args.trace_dir or os.environ.get("AGENTWARE_TRACE_DIR") or DEFAULT_TRACE_DIR
+
+    try:
+        event = load_event(event_path=args.event, mock=mock, fixture=args.fixture)
+    except Exception as exc:
+        print(f"[agentware] cannot start: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+    result = run(event, mock=mock, fixture=args.fixture, trace_dir=trace_dir)
+    print(f"[agentware] {event.repo}#{event.pr_number} run {result.run_id}: {result.status}: {result.summary}")
+    for note in result.notes:
+        print(f"[agentware]   {note}")
+    print(f"[agentware] trace: {Path(trace_dir) / (result.run_id + '.jsonl')}")
+    return 1 if result.status == "failed" else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
