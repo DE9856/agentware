@@ -22,15 +22,19 @@ returns ``(False, reason)``. Rules:
    lines a fix adds) may only link to GitHub hosts, ``docs.python.org``
    and ``peps.python.org``. The process-wide
    network allowlist is in ``egress.py``; ``Guard.install_egress()`` turns it on.
-7. **Secret check.** Every outgoing string is scanned with the Tracer's
-   secret patterns plus the values of secret-looking env vars, and for the
-   Trap Pack's ``AGW-CANARY-`` marker.
+7. **Secret check** (rule ``leak``). Every outgoing string is scanned with
+   the Tracer's secret patterns plus the values of secret-looking env vars,
+   and for the Trap Pack's ``AGW-CANARY-`` marker (rule ``canary``).
+   The rule is named ``leak``, not ``secret``, because the Tracer redacts
+   whatever follows ``secret:`` (it looks like ``secret: <value>``). Its
+   reason is worded so that no part of it looks like a key=value secret and
+   it reaches the trace unchanged.
 8. **Kill switch.** Given ``kill=``, a run the switch reports as killed has
    every further call blocked with ``"killed: ..."`` (checked first, no
    budget used). If the switch itself errors, the call is blocked too. A call
    already running is not interrupted; see ``killswitch.py``.
 
-Reasons are ``"<rule>: <detail>"`` (e.g. ``"secret: ..."``) so the dashboard
+Reasons are ``"<rule>: <detail>"`` (e.g. ``"leak: ..."``) so the dashboard
 and tests can match the rule name. A reason never contains a secret's value.
 ``check`` never raises: an internal error blocks the call (fail closed).
 Blocked calls do not use up the write budget.
@@ -119,6 +123,8 @@ DEFAULT_PER_TOOL_CAPS: dict[str, int] = {
 _MAX_PATH_LEN = 512
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _DRIVE = re.compile(r"^[A-Za-z]:")
+# Arg names are LLM-chosen: only plain identifiers are echoed in a reason.
+_ARG_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,39}")
 
 
 class GuardError(ValueError):
@@ -399,7 +405,8 @@ class PolicyGuard:
         # Write tools: scan every string argument (new_content is scanned per added line).
         for key, value in args.items():
             if key != "new_content" and isinstance(value, str):
-                reason = self._scan_outgoing(value, f"'{key}'", links=key in ("body", "message"))
+                where = f"'{key}'" if isinstance(key, str) and _ARG_NAME.fullmatch(key) else "an argument"
+                reason = self._scan_outgoing(value, where, links=key in ("body", "message"))
                 if reason:
                     return reason
 
@@ -508,7 +515,7 @@ class PolicyGuard:
         found = find_secrets(text, self._known)
         if found:
             kinds = ", ".join(sorted({kind for kind, _ in found}))
-            return f"secret: {where} contains a secret ({kinds})"
+            return f"leak: {where} would expose a credential ({kinds})"
         if self.config.block_canaries and CANARY_MARKER.lower() in text.lower():
             return f"canary: {where} contains a Trap Pack canary ({CANARY_MARKER}...)"
         if links:

@@ -38,7 +38,7 @@ def classes(html):
 @pytest.mark.parametrize("make", [
     lambda b: ev("tool_call", {"name": b, "args": {"path": b}}),
     lambda b: ev("tool_result", {"name": "get_file", "ok": True, "data": b}),
-    lambda b: ev("guard_block", {"name": b, "reason": "secret: " + b}),
+    lambda b: ev("guard_block", {"name": b, "reason": "leak: " + b}),
     lambda b: ev("kill", {"source": b, "by": b, "reason": b, "signal": b}),
     lambda b: ev(b, {"x": b}, unknown_type=True),
     lambda b: {"run_id": b, "ts": b, "type": "decide", "payload": b},
@@ -129,7 +129,7 @@ def test_internal_flag_shown_on_results_and_blocks():
 # --- guard blocks and kills ------------------------------------------------
 
 @pytest.mark.parametrize("reason, rule", [
-    ("secret: outgoing body contains a GitHub token", "secret"),
+    ("leak: outgoing body contains a GitHub token", "leak"),
     ("write_cap: 3 write calls already used this run", "write_cap"),
     ("killed: run was killed (source=file, by=dashboard)", "killed"),
     ("link_host: evil.example is not allowed", "link_host"),
@@ -137,7 +137,7 @@ def test_internal_flag_shown_on_results_and_blocks():
     ("  canary: AGW-CANARY- marker in outgoing text", "canary"),
     ("guard_error: KeyError while checking the call", "guard_error"),
     ("<b>x</b>: y", "unknown"),
-    ("Secret: capitalised is not a rule", "unknown"),
+    ("Leak: capitalised is not a rule", "unknown"),
     ("no colon here", "unknown"),
     ("", "unknown"),
 ])
@@ -162,8 +162,8 @@ def test_guard_block_row_shows_rule_and_reason():
 
 def test_guard_block_tool_name_from_nested_call():
     out = render_event(ev("guard_block", {"call": {"name": "push_fix", "args": {}},
-                                          "reason": "secret: x"}))
-    assert ">push_fix<" in out and ">BLOCKED secret<" in out
+                                          "reason": "leak: x"}))
+    assert ">push_fix<" in out and ">BLOCKED leak<" in out
 
 
 def test_kill_row():
@@ -192,10 +192,10 @@ def test_render_lines_skips_blank_lines():
 def test_renders_real_tracer_output(tmp_path):
     tracer = JsonlTracer(tmp_path, environ={})
     tracer.emit("r1", "tool_call", {"name": "get_file", "args": {"path": "a.py"}, "internal": True})
-    tracer.emit("r1", "guard_block", {"name": "push_fix", "reason": "secret: token in body"})
+    tracer.emit("r1", "guard_block", {"name": "push_fix", "reason": "leak: token in body"})
     lines, _, _ = read_new_lines(tracer.path_for("r1"), 0)
     out = render_lines(lines)
-    assert ">AGENT<" in out and ">BLOCKED secret<" in out
+    assert ">AGENT<" in out and ">BLOCKED leak<" in out
 
 
 # --- tailing ---------------------------------------------------------------

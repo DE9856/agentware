@@ -12,7 +12,7 @@ Each row shows:
   **AGENT** (the agent loop called it itself; traced with ``"internal": true``,
   shown greyed out);
 - for ``guard_block``, a red row with the rule name taken from the Guard's
-  ``"<rule>: detail"`` reason (``secret``, ``write_cap``, ``killed``, ...);
+  ``"<rule>: detail"`` reason (``leak``, ``write_cap``, ``killed``, ...);
 - for ``kill``, a red banner with source, who and why;
 - the payload as one line of JSON, with the full JSON folded underneath.
 """
