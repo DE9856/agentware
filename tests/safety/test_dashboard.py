@@ -360,6 +360,27 @@ def test_runs_listing_and_kill_status(dash):
     assert killed == {"run-a": True, "run-b": False}
 
 
+def test_new_trace_file_listed_first_on_next_request(dash):
+    import os
+    old = write_trace(dash, "run-old", [ev()])
+    os.utime(old, (1_700_000_000, 1_700_000_000))
+    _, _, data = request(dash, "GET", "/api/runs")
+    assert [r["run_id"] for r in data["runs"]] == ["run-old"] and data["mode"] == "live"
+    write_trace(dash, "run-new", [ev()])
+    _, _, data = request(dash, "GET", "/api/runs")
+    assert [r["run_id"] for r in data["runs"]] == ["run-new", "run-old"]
+
+
+def test_page_follows_new_runs_within_one_poll(dash):
+    # The page lists runs and fetches rows in one tick every 1 s, and switches
+    # to a run id it hasn't seen before while "follow" is checked.
+    _, _, body = request(dash, "GET", "/app.js")
+    js = body.decode()
+    assert "setInterval(tick, 1000)" in js and "setInterval(refreshRuns" not in js
+    assert "await refreshRuns(); await poll();" in js
+    assert '!state.seen.has(id)' in js and '$("follow").checked' in js
+
+
 def test_events_endpoint_tails_and_renders(dash):
     write_trace(dash, "r1", [ev("tool_call", {"name": "get_file", "internal": True}),
                              ev("guard_block", {"name": "push_fix", "reason": "write_cap: 3 used"})])

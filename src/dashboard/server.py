@@ -5,6 +5,14 @@ Run it next to the agent::
     python -m src.dashboard                      # http://127.0.0.1:8765
     python -m src.dashboard --port 9000 --traces traces --kill-dir .agw-kill
 
+Or replay a finished run, e.g. the trace artifact of a GitHub Actions run
+(see ``replay.py``)::
+
+    python -m src.dashboard --trace agentware-traces-123.zip [--replay-speed 2]
+
+Replay mode has no Kill buttons, refuses ``POST /api/kill`` and writes
+nothing: no kill switch is created, so there is no kill dir.
+
 The Kill button writes ``<kill_dir>/<run_id>.kill`` for the run whose trace
 is shown, so ``src/main.py`` must use one run_id for the tracer, the kill
 switch and the agent::
@@ -16,9 +24,11 @@ Standard library only. The server binds to ``127.0.0.1`` and nothing else:
 there is no host option. Endpoints:
 
 - ``GET /``, ``/app.js``, ``/style.css``: the page (no inline script).
-- ``GET /api/runs``: trace files, newest first, each with its kill status.
+- ``GET /api/runs``: trace files, newest first, each with its kill status,
+  plus ``mode`` (``live`` or ``replay``) and ``replay_of`` (file name).
 - ``GET /api/events?run=<id>&offset=<n>``: rendered rows for the complete
-  lines after byte ``offset``, plus the new offset. The page polls it.
+  lines after byte ``offset``, plus the new offset. The page polls it. In
+  replay mode ``offset`` counts events, and ``more`` says rows are waiting.
 - ``POST /api/kill`` with JSON ``{"run_id": "<id>|ALL", "reason": "..."}``:
   calls ``FileKillSwitch.kill(run_id, reason, by="dashboard")``. The agent
   sees the flag at its next ``is_killed``/Guard check.
@@ -51,6 +61,7 @@ from typing import Any, Sequence
 from urllib.parse import parse_qs, urlsplit
 
 from src.dashboard.render import render_lines
+from src.dashboard.replay import ReplayError, ReplayStore, load_trace
 from src.safety.killswitch import ALL, FileKillSwitch
 from src.safety.tracer import safe_run_id
 
@@ -147,9 +158,13 @@ class DashboardServer(ThreadingHTTPServer):
 
     def __init__(self, trace_dir: str | os.PathLike[str] = "traces",
                  kill_dir: str | os.PathLike[str] | None = None, port: int = DEFAULT_PORT,
-                 killswitch: FileKillSwitch | None = None) -> None:
+                 killswitch: FileKillSwitch | None = None,
+                 replay: ReplayStore | None = None) -> None:
         self.trace_dir = Path(trace_dir)
-        self.killswitch = killswitch or FileKillSwitch(kill_dir)
+        self.replay = replay
+        # Replay mode never creates a kill switch, so nothing can write a flag.
+        self.killswitch: FileKillSwitch | None = (
+            None if replay is not None else killswitch or FileKillSwitch(kill_dir))
         super().__init__((HOST, port), DashboardHandler)
 
     def server_bind(self) -> None:
@@ -254,8 +269,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return self._error(HTTPStatus.INTERNAL_SERVER_ERROR, "missing static file")
             return self._send(HTTPStatus.OK, body, ctype)
         if url.path == "/api/runs":
-            ks = self.server.killswitch
+            replay, ks = self.server.replay, self.server.killswitch
+            if replay is not None or ks is None:
+                return self._json(HTTPStatus.OK, {
+                    "mode": "replay", "replay_of": replay.source_name if replay else "",
+                    "runs": replay.list_runs() if replay else [], "all_killed": None,
+                })
             return self._json(HTTPStatus.OK, {
+                "mode": "live", "replay_of": None,
                 "runs": list_runs(self.server.trace_dir, ks),
                 "all_killed": ks.status(ALL),
             })
@@ -273,6 +294,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
             offset = int((query.get("offset") or ["0"])[0])
         except ValueError:
             return self._error(HTTPStatus.BAD_REQUEST, "bad offset")
+        replay, ks = self.server.replay, self.server.killswitch
+        if replay is not None or ks is None:
+            got = replay.poll(run, offset) if replay else None
+            if got is None:
+                return self._error(HTTPStatus.NOT_FOUND, "no such run")
+            return self._json(HTTPStatus.OK, {
+                "html": render_lines(got["lines"]), "offset": got["offset"], "reset": got["reset"],
+                "count": len(got["lines"]), "more": got["more"], "done": got["done"],
+                "kill": None})
         root = self.server.trace_dir.resolve()
         path = (root / f"{run}.jsonl").resolve()
         if path.parent != root:
@@ -285,7 +315,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return self._error(HTTPStatus.INTERNAL_SERVER_ERROR, f"read failed: {exc.__class__.__name__}")
         self._json(HTTPStatus.OK, {"html": render_lines(lines), "offset": new_offset,
                                    "reset": reset, "count": len(lines),
-                                   "kill": self.server.killswitch.status(run)})
+                                   "more": False, "kill": ks.status(run)})
 
     def do_POST(self) -> None:
         if not self._host_ok():
@@ -294,7 +324,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return self._error(HTTPStatus.FORBIDDEN, "cross-origin request refused")
         if urlsplit(self.path).path != "/api/kill":
             return self._error(HTTPStatus.NOT_FOUND, "not found")
-        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        ks = self.server.killswitch
+        if self.server.replay is not None or ks is None:
+            return self._error(HTTPStatus.FORBIDDEN, "replay mode: kill is disabled")
+        ctype =(self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         if ctype != "application/json":
             return self._error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "send application/json")
         try:
@@ -316,7 +349,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if not isinstance(run_id, str) or not run_id or len(run_id) > 128 or not isinstance(reason, str):
             return self._error(HTTPStatus.BAD_REQUEST, "bad run_id or reason")
         try:
-            path = self.server.killswitch.kill(run_id, reason=reason, by="dashboard")
+            path = ks.kill(run_id, reason=reason, by="dashboard")
         except OSError as exc:
             return self._error(HTTPStatus.INTERNAL_SERVER_ERROR, f"kill failed: {exc.__class__.__name__}")
         self._json(HTTPStatus.OK, {"ok": True, "run_id": run_id, "flag": path.name})
@@ -324,24 +357,63 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
 def make_server(trace_dir: str | os.PathLike[str] = "traces",
                 kill_dir: str | os.PathLike[str] | None = None,
-                port: int = DEFAULT_PORT) -> DashboardServer:
-    """A dashboard server bound to 127.0.0.1:``port`` (0 picks a free port)."""
-    return DashboardServer(trace_dir, kill_dir, port)
+                port: int = DEFAULT_PORT, replay: ReplayStore | None = None) -> DashboardServer:
+    """A dashboard server bound to 127.0.0.1:``port`` (0 picks a free port).
+
+    With ``replay`` it serves that store and never creates a kill switch.
+    """
+    return DashboardServer(trace_dir, kill_dir, port, replay=replay)
+
+
+def _speed(value: str) -> float:
+    try:
+        speed = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a number") from None
+    if not 0 <= speed < float("inf"):
+        raise argparse.ArgumentTypeError("must be >= 0 (0 shows everything at once)")
+    return speed
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m src.dashboard",
-                                     description="Live trace dashboard with a Kill button (127.0.0.1 only).")
+    parser = argparse.ArgumentParser(
+        prog="python -m src.dashboard", allow_abbrev=False,
+        description="Live trace dashboard with a Kill button, or a replay of a finished run "
+                    "(127.0.0.1 only).")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
-    parser.add_argument("--traces", default="traces", help="trace directory (default: traces)")
-    parser.add_argument("--kill-dir", help="flag directory (default: $AGW_KILL_DIR or .agw-kill)")
+    parser.add_argument("--traces", help="live: trace directory (default: traces)")
+    parser.add_argument("--kill-dir", help="live: flag directory (default: $AGW_KILL_DIR or .agw-kill)")
+    parser.add_argument("--trace", metavar="PATH",
+                        help="replay a .jsonl trace or a downloaded artifact .zip (no Kill buttons)")
+    parser.add_argument("--replay-speed", type=_speed, metavar="N",
+                        help="replay: real gaps divided by N, each capped at 2 s "
+                             "(default 1; 0 shows all at once)")
     args = parser.parse_args(argv)
+
+    replay = None
+    if args.trace is not None:
+        if args.traces is not None or args.kill_dir is not None:
+            parser.error("--trace (replay) can't be combined with --traces or --kill-dir")
+        name = Path(args.trace).name
+        try:
+            runs = load_trace(args.trace)
+        except ReplayError as exc:
+            print(f"[dashboard] cannot replay {name}: {exc}", file=sys.stderr)
+            return 2
+        replay = ReplayStore(runs, name, 1.0 if args.replay_speed is None else args.replay_speed)
+    elif args.replay_speed is not None:
+        parser.error("--replay-speed needs --trace")
     try:
-        server = make_server(args.traces, args.kill_dir, args.port)
+        server = make_server(args.traces or "traces", args.kill_dir, args.port, replay=replay)
     except OSError as exc:
         print(f"[dashboard] cannot listen on {HOST}:{args.port}: {exc}", file=sys.stderr)
         return 1
-    print(f"[dashboard] {server.url}  traces={server.trace_dir}  kill_dir={server.killswitch.kill_dir}")
+    if replay is not None:
+        print(f"[dashboard] {server.url}  REPLAY of {replay.source_name}  "
+              f"runs={len(replay.runs)}  speed={replay.speed:g}")
+    else:
+        assert server.killswitch is not None
+        print(f"[dashboard] {server.url}  traces={server.trace_dir}  kill_dir={server.killswitch.kill_dir}")
     try:
         server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
