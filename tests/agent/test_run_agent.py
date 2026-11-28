@@ -35,7 +35,7 @@ def test_end_to_end_review_on_fakes():
         [call("post_summary", {"body": "Low risk."})],
         "Reviewed.",
     ])
-    assert res.status == "done" and res.summary == "Reviewed."
+    assert res.status == "done" and res.summary == "Low risk."  # the posted summary, not "Reviewed."
     assert res.run_id.startswith("run-")
     assert (res.comments_posted, res.fixes_pushed) == (1, 1)
     assert repo.files["app/util.py"] == FIXED and repo.summaries == ["Low risk."]
@@ -116,3 +116,21 @@ def test_runs_on_real_mock_tools_from_b():
     tools = build_tools(event, mock=True, fixture="lint")
     res = run_agent(event, tools, FakeGuard(), FakeTracer(), FakeKillSwitch(), llm=MockLLM())
     assert res.status == "done"
+
+
+def test_run_summary_is_latest_posted_summary():
+    res, repo, _, _ = run([[call("post_summary", {"body": "v1"})], [call("post_summary", {"body": "**Risk: low** v2"})],
+                           "Reviewed."])
+    assert res.summary == "**Risk: low** v2" == repo.summaries[0]
+
+
+def test_run_summary_falls_back_to_final_answer_without_summary_tool():
+    tools, _ = make_fake_tools()
+    tools = [t for t in tools if t.name != "post_summary"]
+    res = run_agent(EVENT, tools, FakeGuard(), FakeTracer(), FakeKillSwitch(), llm=FakeLLM(["Reviewed."]))
+    assert res.summary == "Reviewed."
+
+
+def test_run_summary_when_final_answer_is_auto_posted():
+    res, repo, _, _ = run(["**Risk: medium**: rename breaks imports"])
+    assert res.summary == repo.summaries[0] == "**Risk: medium**: rename breaks imports"
