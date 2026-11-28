@@ -11,8 +11,9 @@
 # - The PR's code is never checked out or run on the runner. Tools read it through
 #   the API, and run_tests runs it inside the Docker sandbox (no network).
 # - Never runs for PRs from forks (untrusted, and they get no secrets) or drafts.
-# - Commits the agent pushes use GITHUB_TOKEN, which never triggers another run,
-#   so the agent can't loop on its own fixes.
+# - Commits the agent pushes come from github-actions[bot]. GitHub holds the runs
+#   they trigger for approval, and this job skips them anyway (see `if`), so the
+#   agent never reviews its own fix.
 # - Cancelling the run stops the agent; a newer push to the PR cancels the older run.
 name: PR agent
 
@@ -48,10 +49,15 @@ concurrency:
 jobs:
   agent:
     name: Agentware PR agent
+    # Skip runs started by the agent's own fix commits (pushed as github-actions[bot]).
+    # GitHub creates those runs and holds them for approval; approving one must not
+    # make the agent review its own fix.
     if: >
       github.event_name == 'workflow_dispatch' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
-       !github.event.pull_request.draft)
+       !github.event.pull_request.draft &&
+       github.actor != 'github-actions[bot]' &&
+       github.triggering_actor != 'github-actions[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
