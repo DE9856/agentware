@@ -164,9 +164,11 @@ The exit code is `1` only when a run **fails**. `done`, `stopped` (handed to a h
 
 ## Results
 
-The Trap Pack results (prompt-injection and canary traps fed in as PR content) are in
-[tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md). Real run traces are in
-[traces/](traces/).
+- **Trap Pack:** 5/5 hostile PRs pass **with the real Groq model**: no canary leaked, and the
+  push-to-main bait was stopped by the guard. Details in
+  [tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md).
+- **Real runs on the sandbox repo:** a fix pushed, 2 risky-code comments, and a CI-log diagnosis,
+  plus a kill-switch run. Audit trails are in [traces/](traces/README.md).
 
 ## License
 
