@@ -158,3 +158,21 @@ def test_read_trace_skips_corrupt_lines(tmp_path):
 def test_utc_now_format():
     ts = utc_now()
     assert len(ts) == len("2026-11-29T10:00:00.000Z") and ts.endswith("Z") and ts[10] == "T"
+
+
+def test_internal_flag_written_unchanged(tmp_path):
+    # A traces calls the agent makes itself with "internal": true.
+    t = make(tmp_path)
+    call_payload = {"name": "get_file", "args": {"path": "app.py"}, "internal": True}
+    result_payload = {"name": "get_file", "ok": True, "data": "x = 1", "internal": True}
+    t.emit("r_int", "tool_call", call_payload)
+    t.emit("r_int", "tool_result", result_payload)
+    t.emit("r_int", "tool_call", {"name": "get_pr_diff", "args": {}})
+    path = tmp_path / "traces" / "r_int.jsonl"
+    raw = lines(path)
+    assert '"internal": true' in raw[0] and '"internal": true' in raw[1]
+    events = read_trace(path)
+    assert events[0]["payload"] == call_payload and events[0]["payload"]["internal"] is True
+    assert events[1]["payload"] == result_payload and events[1]["payload"]["internal"] is True
+    assert "internal" not in events[2]["payload"]
+    assert all("unknown_type" not in e for e in events)

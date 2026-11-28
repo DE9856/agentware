@@ -19,7 +19,7 @@ returns ``(False, reason)``. Rules:
    given. A risk other than ``"read"``, or a contract write tool labelled
    ``"read"``, still counts as a write (fail closed).
 6. **Link host allowlist.** Posted text (comments, summary, commit message,
-   lines a fix adds) may only link to allowlisted hosts. The process-wide
+   lines a fix adds) may only link to GitHub hosts. The process-wide
    network allowlist is in ``egress.py``; ``Guard.install_egress()`` turns it on.
 7. **Secret check.** Every outgoing string is scanned with the Tracer's
    secret patterns plus the values of secret-looking env vars, and for the
@@ -29,6 +29,12 @@ Reasons are ``"<rule>: <detail>"`` (e.g. ``"secret: ..."``) so the dashboard
 and tests can match the rule name. A reason never contains a secret's value.
 ``check`` never raises: an internal error blocks the call (fail closed).
 Blocked calls do not use up the write budget.
+
+Calls the agent makes itself rather than the LLM (``get_file`` before a fix,
+``get_ci_log``/``get_pr_diff`` for diagnosis, the summary ``stop_and_ask``
+posts) are traced with ``"internal": true``. The Guard ignores that flag,
+wherever it is: they get every rule and count toward the same budget (reads
+toward the call backstop, the summary toward the ``post_summary`` cap).
 
 Measuring a fix needs the file's current content. Passing ``tools`` wires
 ``reader_from_tool(<the get_file tool>)`` automatically; otherwise pass

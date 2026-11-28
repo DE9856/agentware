@@ -42,10 +42,11 @@ def test_host_allowed_exact_and_wildcard():
     assert not host_allowed("example.com", ("*.example.com",))  # wildcard excludes the apex
 
 
-# B's full outbound host list (src/tools/), as given by person B.
+# B's full outbound host list (src/tools/), as given by person B. CI logs may
+# redirect to any *.actions.githubusercontent.com subdomain.
 B_EGRESS = ["api.github.com", "codeload.github.com", "pipelines.actions.githubusercontent.com",
-            "productionresultssa1.blob.core.windows.net", "api.groq.com", "pypi.org",
-            "files.pythonhosted.org"]
+            "results-receiver.actions.githubusercontent.com",
+            "productionresultssa1.blob.core.windows.net", "api.groq.com"]
 
 
 @pytest.mark.parametrize("host", B_EGRESS + ["localhost", "127.0.0.1", "::1"])
@@ -53,7 +54,13 @@ def test_default_egress_allows_b_hosts(host):
     assert host_allowed(host, DEFAULT_EGRESS_HOSTS)
 
 
-@pytest.mark.parametrize("host", ["github.com", "uploads.github.com", "evil.example", "groq.com"])
+@pytest.mark.parametrize("host", [
+    "github.com", "uploads.github.com", "evil.example", "groq.com",
+    "pypi.org", "files.pythonhosted.org",    # Docker installs run in another process
+    "actions.githubusercontent.com",         # apex is not a subdomain
+    "evilactions.githubusercontent.com", "actions.githubusercontent.com.evil.test",
+    "raw.githubusercontent.com",
+])
 def test_default_egress_blocks_unneeded_hosts(host):
     assert not host_allowed(host, DEFAULT_EGRESS_HOSTS)
 
@@ -76,11 +83,19 @@ def test_wildcard_accepts_real_subdomains():
         assert host_allowed(host, DEFAULT_EGRESS_HOSTS), host
 
 
-def test_link_hosts_exclude_blob_storage():
-    assert not host_allowed("attacker.blob.core.windows.net", DEFAULT_LINK_HOSTS)
-    for host in B_EGRESS:
-        if "blob" not in host:
-            assert host_allowed(host, DEFAULT_LINK_HOSTS), host
+@pytest.mark.parametrize("host", ["github.com", "api.github.com", "codeload.github.com",
+                                  "gist.github.com"])
+def test_link_hosts_allow_github(host):
+    assert host_allowed(host, DEFAULT_LINK_HOSTS)
+
+
+@pytest.mark.parametrize("host", [
+    "attacker.blob.core.windows.net", "pipelines.actions.githubusercontent.com",
+    "results-receiver.actions.githubusercontent.com", "api.groq.com", "pypi.org",
+    "files.pythonhosted.org", "docs.python.org", "peps.python.org", "github.com.evil.test",
+])
+def test_link_hosts_are_github_only(host):
+    assert not host_allowed(host, DEFAULT_LINK_HOSTS)
 
 
 def test_extract_link_hosts_dedupes_in_order():
