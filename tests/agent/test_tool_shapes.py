@@ -39,7 +39,9 @@ def test_duplicate_comment_is_success_but_not_counted_twice():
 def test_summary_updated_in_place_is_success():
     res, repo = run([[call("post_summary", {"body": "v1"})], [call("post_summary", {"body": "v2"})],
                      [call("post_summary", {"body": "v2"})], "done"])
-    assert res.status == "done" and repo.summaries == ["v2"] and repo.summary_edits == 1
+    # v1 -> v2 (model) -> v2 with true counts (agent): one comment, edited in place
+    assert res.status == "done" and len(repo.summaries) == 1 and repo.summaries[0].startswith("v2")
+    assert repo.summary_edits == 2
 
 
 def test_stop_after_summary_extends_it_instead_of_replacing():

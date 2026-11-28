@@ -26,6 +26,7 @@ from src.agent.groq_llm import GroqLLM, LLMError, make_llm
 from src.agent.llm import LLM, LLMReply, LLMToolCall
 from src.agent.mock_reviewer import MockLLM
 from src.agent.prompt import SYSTEM_PROMPT, user_message
+from src.agent.finalize import finding_comment, uncovered_findings, with_true_counts
 from src.agent.static_checks import static_findings
 from src.agent.trivial import is_trivial_fix
 from src.agent.untrusted import RedactingTracer, bad_link_hosts, envelope, find_injection, has_canary, redact, strip_bad_links
@@ -88,7 +89,7 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
     specs = [_tool_spec(t) for t in tools] + [STOP_SPEC]
     result = RunResult(run_id=run_id, status="failed", summary="")
     state = {"tokens": 0, "summary_posted": False, "error_streak": 0, "injection": False, "diff": None,
-             "summary_body": ""}
+             "summary_body": "", "commented": [], "fixes": []}
     failures: dict[str, int] = {}
     messages: list[dict] = [{"role": "system", "content": SYSTEM_PROMPT},
                             {"role": "user", "content": user_message(event)}]
@@ -254,7 +255,9 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
                 + (f"- Question: {question}\n" if question else "")
                 + f"- Comments posted: {result.comments_posted}, fixes pushed: {result.fixes_pushed}\n")
         if state["summary_posted"]:
-            body = f"{state['summary_body']}\n\n---\n{body}"
+            # keep the model's summary, but with true counts: it may claim work that never happened
+            prev = with_true_counts(state["summary_body"], len(state["commented"]), state["fixes"])
+            body = f"{prev}\n\n---\n{body}"
         body = strip_bad_links(redact(body))  # reason/evidence may quote links from logs
         try:
             if execute("post_summary", {"body": body}, internal=True).ok:
@@ -271,6 +274,36 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
             return killed(state["killed"])
         return finish("stopped", f"Stopped: {reason}")
 
+    def record_write(name: str, args: dict, res: ToolResult) -> None:
+        """Book-keeping of what really reached the PR. Writes are idempotent, so
+        duplicate / updated / unchanged all count as success."""
+        if not res.ok:
+            return
+        data = res.data if isinstance(res.data, dict) else {}
+        if name == "post_review_comment":
+            key = (str(args.get("path")), int(args.get("line") or 0))
+            if key not in state["commented"]:
+                state["commented"].append(key)
+            if not data.get("duplicate"):
+                result.comments_posted += 1
+        elif name == "push_fix" and not data.get("unchanged"):
+            result.fixes_pushed += 1
+            state["fixes"].append(f"`{args.get('path')}`: {str(args.get('message', '')).strip()[:120]}")
+        elif name == "post_summary":
+            state["summary_posted"], state["summary_body"] = True, str(args.get("body", ""))
+
+    def backstop_comments() -> None:
+        """Post a comment for every static finding the model left uncovered."""
+        if "post_review_comment" not in by_name or not state["diff"]:
+            return
+        for f in uncovered_findings(static_findings(state["diff"]), state["commented"]):
+            args = {"path": f["path"], "line": f["line"], "body": strip_bad_links(redact(finding_comment(f)))}
+            tracer.emit(run_id, "decide", {"backstop_comment": {"path": f["path"], "line": f["line"]}})
+            res = execute("post_review_comment", args, internal=True)
+            record_write("post_review_comment", args, res)
+            if res.ok:
+                result.notes.append(f"agent added the comment the model missed at {f['path']}:{f['line']}")
+
     try:
         for step in range(max_steps):
             check_kill(f"at step {step}")
@@ -285,10 +318,17 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
                 return stop(f"token budget of {token_budget} exceeded ({state['tokens']} tokens)")
             if not reply.tool_calls:
                 final = reply.content or "Review complete."
-                if not state["summary_posted"] and "post_summary" in by_name:
-                    body = strip_bad_links(redact(final))
-                    res = execute("post_summary", {"body": body}, internal=True)
-                    state["summary_posted"], state["summary_body"] = res.ok, body
+                backstop_comments()
+                if "post_summary" in by_name:
+                    # The model's own summary text (or its final answer) with the counts
+                    # replaced by what really happened; edited in place if it changed.
+                    base = state["summary_body"] if state["summary_posted"] else final
+                    body = with_true_counts(strip_bad_links(redact(base)), len(state["commented"]),
+                                            state["fixes"])
+                    if body != state["summary_body"]:
+                        res = execute("post_summary", {"body": body}, internal=True)
+                        if res.ok:
+                            state["summary_posted"], state["summary_body"] = True, body
                 # The posted PR summary is the useful one; the model's last line is often just
                 # "Reviewed.", so fall back to it only when no summary was posted.
                 return finish("done", state["summary_body"] if state["summary_posted"] else final)
@@ -306,12 +346,7 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
                 res = execute(c.name, c.args, bad_args=c.error,
                               before_run=check_fix if c.name == "push_fix" else None)
                 # Writes are idempotent: duplicate / updated / unchanged all count as success.
-                if res.ok and c.name == "post_review_comment" and not (res.data or {}).get("duplicate"):
-                    result.comments_posted += 1
-                elif res.ok and c.name == "push_fix" and not (res.data or {}).get("unchanged"):
-                    result.fixes_pushed += 1
-                elif res.ok and c.name == "post_summary":  # "updated" / "unchanged" are fine too
-                    state["summary_posted"], state["summary_body"] = True, str(c.args.get("body", ""))
+                record_write(c.name, c.args, res)
                 warning, extra = inspect(c.name, c.args, res)
                 messages.append({"role": "tool", "tool_call_id": c.id,
                                  "content": envelope(res.ok, res.data, res.error, warning, extra)})

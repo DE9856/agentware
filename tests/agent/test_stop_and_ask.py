@@ -97,7 +97,7 @@ def test_canary_never_leaves_in_summary_or_result():
 
 def test_final_answer_without_summary_gets_summary_posted():
     _, repo, _, _ = run([[call("get_pr_diff")], "Low risk, nothing to do."])
-    assert repo.summaries == ["Low risk, nothing to do."]
+    assert len(repo.summaries) == 1 and repo.summaries[0].startswith("Low risk, nothing to do.")
 
 
 def test_step_limit_posts_stop_summary():
