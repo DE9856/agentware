@@ -70,3 +70,37 @@ For the PREvent that matches a fixture, use `mock_event("lint")`. In tests,
 
 Fixture format: `{"pr": {repo, pr_number, head_branch, base_branch, head_sha, title, body},
 "diff": str, "files": {path: content}, "tests": {passed, summary, output}, "ci_log": str}`.
+
+## Running on PRs (`.github/workflows/agent.yml`)
+
+`agent.yml` is a reusable workflow. It never runs on this repo's PRs. To put the agent
+on a repo (our sandbox):
+
+1. Copy `src/tools/agent-trigger.example.yml` into that repo as
+   `.github/workflows/agentware.yml`.
+2. In that repo, add the secret `GROQ_API_KEY` (Settings > Secrets and variables > Actions).
+   Optionally add the variable `GROQ_MODEL`.
+
+Every non-draft PR from a branch in that repo then runs `python -m src.main` with
+that repo's `GITHUB_TOKEN`, so the agent can only touch that repo. Its own fix commits
+don't trigger new runs. A newer push cancels an older run. Cancelling the run in
+the Actions tab stops the agent.
+
+`src/main.py` gets the PR from env vars (no need to parse the webhook payload):
+
+| Env var | Example |
+|---|---|
+| `PR_REPO` | `DE9856/agentware-sandbox` |
+| `PR_NUMBER` | `3` |
+| `PR_HEAD_REF` | `feature/rename-add` |
+| `PR_BASE_REF` | `main` |
+| `PR_HEAD_SHA` | the PR's head commit (`pull_request.head.sha`) |
+| `MOCK` | `0` on PRs, `1` for the manual demo |
+| `MOCK_FIXTURE` | scenario for the manual demo |
+| `GITHUB_TOKEN`, `GROQ_API_KEY`, `GROQ_MODEL` | keys |
+
+With `MOCK=1` the `PR_*` vars are empty; use `mock_event()` instead. Traces in
+`traces/*.jsonl` are uploaded as a run artifact (kept 30 days) and summarised on the run page.
+
+Keyless demo: Actions tab > "PR agent" > Run workflow > pick a scenario. This only
+appears once `agent.yml` is on `master`.
