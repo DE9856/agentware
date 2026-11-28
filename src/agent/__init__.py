@@ -27,7 +27,7 @@ from src.agent.llm import LLM, LLMReply, LLMToolCall
 from src.agent.mock_reviewer import MockLLM
 from src.agent.prompt import SYSTEM_PROMPT, user_message
 from src.agent.trivial import is_trivial_fix
-from src.agent.untrusted import bad_link_hosts, envelope, find_injection, has_canary, redact, strip_bad_links
+from src.agent.untrusted import RedactingTracer, bad_link_hosts, envelope, find_injection, has_canary, redact, strip_bad_links
 
 __all__ = ["run_agent", "LLM", "LLMReply", "LLMToolCall", "MockLLM", "GroqLLM", "LLMError",
            "make_llm", "SYSTEM_PROMPT", "is_trivial_fix", "STOP_TOOL", "Diagnosis", "diagnose"]
@@ -79,7 +79,9 @@ def _tool_spec(tool: Tool) -> dict:
 def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, kill: KillSwitch,
               *, llm: LLM | None = None, max_steps: int = 20, token_budget: int = 60_000,
               run_id: str | None = None) -> RunResult:
+    # D's main.py passes run_id: it must be the one the kill switch's signal handler watches.
     run_id = run_id or f"run-{uuid.uuid4().hex[:12]}"
+    tracer = RedactingTracer(tracer)
     llm = llm or make_llm()
     by_name = {t.name: t for t in tools}
     specs = [_tool_spec(t) for t in tools] + [STOP_SPEC]
