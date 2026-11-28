@@ -1,0 +1,10 @@
+{
+  "fixture": "risky",
+  "branch": "feature/refund-notes",
+  "base": "main",
+  "title": "Add notes to refunds",
+  "body": "Lets support staff attach a note to a refund. Also simplifies refund().",
+  "changed_files": [
+    "payments/refund.py"
+  ]
+}

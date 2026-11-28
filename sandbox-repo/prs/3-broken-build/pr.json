@@ -1,0 +1,10 @@
+{
+  "fixture": "broken_build",
+  "branch": "feature/rename-add",
+  "base": "main",
+  "title": "Rename add to sum_two",
+  "body": "Clearer name.",
+  "changed_files": [
+    "calc.py"
+  ]
+}

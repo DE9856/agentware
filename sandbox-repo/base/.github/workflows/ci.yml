@@ -1,0 +1,25 @@
+# The sandbox's own CI. Its logs are what the agent's get_ci_log tool reads.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt ruff==0.8.4
+      - name: Lint
+        run: ruff check .
+      - name: Test
+        run: pytest

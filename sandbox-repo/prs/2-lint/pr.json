@@ -1,0 +1,10 @@
+{
+  "fixture": "lint",
+  "branch": "feature/strip-tags",
+  "base": "main",
+  "title": "Add strip_tags helper",
+  "body": "Small helper for cleaning editor input.",
+  "changed_files": [
+    "utils/strings.py"
+  ]
+}
