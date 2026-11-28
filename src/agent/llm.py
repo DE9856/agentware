@@ -27,24 +27,3 @@ class LLMReply:
 
 class LLM(Protocol):
     def chat(self, messages: list[dict], tools: list[dict]) -> LLMReply: ...
-
-
-class MockLLM:
-    """Keyless default for MOCK=1: read the diff, run the tests, post a summary, stop.
-
-    It never reads tool output as instructions. It only decides from which step it is on.
-    """
-
-    def __init__(self) -> None:
-        self._step = 0
-
-    def chat(self, messages: list[dict], tools: list[dict]) -> LLMReply:
-        self._step += 1
-        if self._step == 1:
-            return LLMReply(tool_calls=[LLMToolCall("mock-1", "get_pr_diff", {})])
-        if self._step == 2:
-            return LLMReply(tool_calls=[LLMToolCall("mock-2", "run_tests", {})])
-        if self._step == 3:
-            body = "Agentware (mock mode): diff read and tests run. No LLM review was performed."
-            return LLMReply(tool_calls=[LLMToolCall("mock-3", "post_summary", {"body": body})])
-        return LLMReply(content="Mock review complete.")

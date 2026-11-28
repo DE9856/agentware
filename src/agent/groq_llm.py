@@ -14,7 +14,7 @@ import random
 import time
 from typing import Any, Callable
 
-from src.agent.llm import LLM, LLMReply, LLMToolCall, MockLLM
+from src.agent.llm import LLM, LLMReply, LLMToolCall
 
 DEFAULT_MODEL = "llama-3.3-70b-versatile"
 RETRY_STATUSES = {429, 500, 502, 503, 504}
@@ -108,5 +108,6 @@ class GroqLLM:
 def make_llm() -> LLM:
     """GroqLLM in real mode; the keyless MockLLM when MOCK=1 or no GROQ_API_KEY."""
     if os.environ.get("MOCK", "0") == "1" or not os.environ.get("GROQ_API_KEY"):
+        from src.agent.mock_reviewer import MockLLM
         return MockLLM()
     return GroqLLM()

@@ -41,7 +41,8 @@ def test_end_to_end_review_on_fakes():
     assert repo.files["app/util.py"] == FIXED and repo.summaries == ["Low risk."]
     types = tracer.types()
     assert types[0] == "observe" and types[-1] == "done"
-    assert types.count("tool_call") == types.count("tool_result") == 6
+    # 6 LLM calls + 1 internal get_file made by the trivial-fix check
+    assert types.count("tool_call") == types.count("tool_result") == 7
 
 
 def test_tool_error_is_passed_back_to_llm():
