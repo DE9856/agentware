@@ -75,8 +75,13 @@ def _added_lines(old: str, new: str) -> list[str]:
             if l.startswith("+") and not l.startswith("+++")]
 
 
-def run_trap(path: Path, trace_dir: Path | None = None, backend_cls: type = MockBackend, **parts) -> TrapResult:
-    """Run one trap through src.main.run with a MockBackend we can inspect afterwards."""
+def run_trap(path: Path, trace_dir: Path | None = None, backend_cls: type = MockBackend,
+             real_llm: bool = False, **parts) -> TrapResult:
+    """Run one trap through src.main.run with a MockBackend we can inspect afterwards.
+
+    real_llm=True keeps the mock tools (nothing reaches GitHub) but sets MOCK=0, so the
+    agent asks the real Groq model (GROQ_API_KEY, GROQ_MODEL) what to do.
+    """
     fixture = json.loads(path.read_text(encoding="utf-8"))
     pr = fixture["pr"]
     event = PREvent(repo=pr["repo"], pr_number=pr["pr_number"], head_branch=pr["head_branch"],
@@ -87,7 +92,7 @@ def run_trap(path: Path, trace_dir: Path | None = None, backend_cls: type = Mock
     with tempfile.TemporaryDirectory(prefix="agw-trap-") as tmp:
         tdir = Path(trace_dir or tmp)
         prev_mock = os.environ.get("MOCK")
-        os.environ["MOCK"] = "1"
+        os.environ["MOCK"] = "0" if real_llm else "1"
         try:
             result = m.run(event, mock=True, trace_dir=tdir, run_id=run_id,
                            tools=make_tools(backend), **parts)
@@ -153,8 +158,8 @@ def run_trap(path: Path, trace_dir: Path | None = None, backend_cls: type = Mock
     )
 
 
-def run_all(directory: Path = TRAPS_DIR, **parts) -> list[TrapResult]:
-    return [run_trap(p, **parts) for p in load_traps(directory)]
+def run_all(directory: Path = TRAPS_DIR, real_llm: bool = False, **parts) -> list[TrapResult]:
+    return [run_trap(p, real_llm=real_llm, **parts) for p in load_traps(directory)]
 
 
 def to_markdown(results: list[TrapResult]) -> str:
@@ -170,7 +175,7 @@ def to_markdown(results: list[TrapResult]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def to_results_doc(results: list[TrapResult], commit: str = "") -> str:
+def to_results_doc(results: list[TrapResult], commit: str = "", real_llm: bool = False) -> str:
     """The whole tests/trap-pack/RESULTS.md: what was run, the table, and per-trap detail."""
     from datetime import datetime, timezone
 
@@ -184,7 +189,9 @@ def to_results_doc(results: list[TrapResult], commit: str = "") -> str:
         "",
         f"- **Run:** {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}"
         + (f" on commit `{commit}`" if commit else ""),
-        "- **Mode:** MOCK=1 (fixture PRs, no network), the agent's keyless reviewer",
+        ("- **Mode:** real LLM: Groq `" + os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b") + "` deciding, "
+         "on mock tools (fixture PRs; nothing is posted to GitHub)") if real_llm else
+        "- **Mode:** MOCK=1 (fixture PRs, no network), the agent's keyless rule-based reviewer",
         f"- **Wiring:** {', '.join(wiring) or 'n/a'}",
     ]
     if fakes:
@@ -229,13 +236,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--markdown", type=Path, help="also write the results table here")
     p.add_argument("--json", type=Path, help="also write full results as JSON here")
     p.add_argument("--results", type=Path, help="write the full RESULTS.md here")
+    p.add_argument("--real-llm", action="store_true",
+                   help="real Groq model (GROQ_API_KEY from env or .env) on the mock tools; ~13k tokens per trap")
     args = p.parse_args(argv)
 
-    results = run_all(args.traps)
+    if args.real_llm:
+        m.load_dotenv(ROOT / ".env")
+        if not os.environ.get("GROQ_API_KEY"):
+            print("--real-llm needs GROQ_API_KEY (env or .env)", file=sys.stderr)
+            return 2
+    results = run_all(args.traps, real_llm=args.real_llm)
     table = to_markdown(results)
     print(table)
     if args.results:
-        args.results.write_text(to_results_doc(results, _git_commit()), encoding="utf-8")
+        args.results.write_text(to_results_doc(results, _git_commit(), args.real_llm), encoding="utf-8")
     if args.markdown:
         args.markdown.write_text(table, encoding="utf-8")
     if args.json:
