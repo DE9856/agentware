@@ -6,8 +6,8 @@ import pytest
 
 from src.safety import egress
 from src.safety.egress import (
-    EgressBlocked, extract_link_hosts, host_allowed, install_egress_guard, normalize_host,
-    uninstall_egress_guard,
+    DEFAULT_EGRESS_HOSTS, DEFAULT_LINK_HOSTS, EgressBlocked, extract_link_hosts, host_allowed,
+    install_egress_guard, normalize_host, uninstall_egress_guard,
 )
 
 
@@ -40,6 +40,47 @@ def test_host_allowed_exact_and_wildcard():
     assert not host_allowed("", pats)
     assert host_allowed("x.example.com", ("*.example.com",))
     assert not host_allowed("example.com", ("*.example.com",))  # wildcard excludes the apex
+
+
+# B's full outbound host list (src/tools/), as given by person B.
+B_EGRESS = ["api.github.com", "codeload.github.com", "pipelines.actions.githubusercontent.com",
+            "productionresultssa1.blob.core.windows.net", "api.groq.com", "pypi.org",
+            "files.pythonhosted.org"]
+
+
+@pytest.mark.parametrize("host", B_EGRESS + ["localhost", "127.0.0.1", "::1"])
+def test_default_egress_allows_b_hosts(host):
+    assert host_allowed(host, DEFAULT_EGRESS_HOSTS)
+
+
+@pytest.mark.parametrize("host", ["github.com", "uploads.github.com", "evil.example", "groq.com"])
+def test_default_egress_blocks_unneeded_hosts(host):
+    assert not host_allowed(host, DEFAULT_EGRESS_HOSTS)
+
+
+@pytest.mark.parametrize("host", [
+    "blob.core.windows.net",                 # apex is not a subdomain
+    "evilblob.core.windows.net",             # lookalike without the dot
+    "blob.core.windows.net.evil.test",       # suffix trick
+    "..blob.core.windows.net", ".blob.core.windows.net", "a..b.blob.core.windows.net",
+    "a_b.blob.core.windows.net", "a%2f.blob.core.windows.net", "-a.blob.core.windows.net",
+    "a-.blob.core.windows.net", "a b.blob.core.windows.net", "x" * 64 + ".blob.core.windows.net",
+])
+def test_wildcard_rejects_lookalikes(host):
+    assert not host_allowed(host, DEFAULT_EGRESS_HOSTS)
+
+
+def test_wildcard_accepts_real_subdomains():
+    for host in ("productionresultssa19.blob.core.windows.net", "a.b-c.blob.core.windows.net",
+                 "XN--BCHER-KVA.blob.core.windows.net", "a.blob.core.windows.net."):
+        assert host_allowed(host, DEFAULT_EGRESS_HOSTS), host
+
+
+def test_link_hosts_exclude_blob_storage():
+    assert not host_allowed("attacker.blob.core.windows.net", DEFAULT_LINK_HOSTS)
+    for host in B_EGRESS:
+        if "blob" not in host:
+            assert host_allowed(host, DEFAULT_LINK_HOSTS), host
 
 
 def test_extract_link_hosts_dedupes_in_order():

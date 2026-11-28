@@ -4,7 +4,8 @@ Implements the ``Guard`` protocol from ``src/contracts.py``. The agent (A)
 calls ``guard.check(call)`` before every tool call and skips the call when it
 returns ``(False, reason)``. Rules:
 
-1. **Known tools only.** Anything outside the 7 contract tools is blocked.
+1. **Known tools only.** Anything outside the 7 contract tools is blocked
+   (and, when the Guard is given B's ``tools`` list, anything not in it).
 2. **No push to the default branch.** ``push_fix`` goes to the PR head
    branch only, never to ``main``/``master``/the PR base branch.
 3. **Path rules.** Paths must be relative, with no ``..``; secret files
@@ -14,6 +15,9 @@ returns ``(False, reason)``. Rules:
    lines against the current file, and may not create new files.
 5. **Write cap per run.** At most ``max_writes_per_run`` write calls per
    run, plus a per-tool cap, plus a total-call backstop for runaway loops.
+   What counts as a write comes from each tool's ``risk`` when ``tools`` is
+   given. A risk other than ``"read"``, or a contract write tool labelled
+   ``"read"``, still counts as a write (fail closed).
 6. **Link host allowlist.** Posted text (comments, summary, commit message,
    lines a fix adds) may only link to allowlisted hosts. The process-wide
    network allowlist is in ``egress.py``; ``Guard.install_egress()`` turns it on.
@@ -26,14 +30,19 @@ and tests can match the rule name. A reason never contains a secret's value.
 ``check`` never raises: an internal error blocks the call (fail closed).
 Blocked calls do not use up the write budget.
 
-Measuring a fix needs the file's current content. Pass ``read_original``:
-``local_file_reader(repo_root)`` for a checkout, or ``reader_from_tool(tool)``
-to use the ``get_file`` tool. Without it, every ``push_fix`` is blocked.
+Measuring a fix needs the file's current content. Passing ``tools`` wires
+``reader_from_tool(<the get_file tool>)`` automatically; otherwise pass
+``read_original`` (``local_file_reader(repo_root)`` for a checkout). With
+neither, every ``push_fix`` is blocked.
+
+The push_fix branch rule is the second layer: B's ``push_fix`` already
+refuses main/master/the base branch. ``push_fix`` takes no ``branch`` argument,
+so the target is the event's head branch.
 
 Wiring (in ``src/main.py``)::
 
-    guard = PolicyGuard.from_toml(".agentware.toml", event=event,
-                                  read_original=reader_from_tool(get_file_tool))
+    tools = build_tools(event)
+    guard = PolicyGuard.from_toml(".agentware.toml", event=event, tools=tools)
     guard.install_egress()   # optional: process-wide outbound allowlist
 """
 from __future__ import annotations
@@ -48,16 +57,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-from src.contracts import PREvent, ToolCall
+from src.contracts import PREvent, Tool, ToolCall
 from src.safety.egress import (
     DEFAULT_EGRESS_HOSTS, DEFAULT_LINK_HOSTS, check_url, extract_link_hosts,
     host_allowed, install_egress_guard, short_host,
 )
 from src.safety.secrets import find_secrets, known_secrets_from_env
 
+# The contract's tools. Their risk is the fallback when no ``tools`` list is
+# given; with one, each tool's own ``risk`` is used for the write cap.
 READ_TOOLS = frozenset({"get_pr_diff", "get_file", "run_tests", "get_ci_log"})
 WRITE_TOOLS = frozenset({"post_review_comment", "post_summary", "push_fix"})
 KNOWN_TOOLS = READ_TOOLS | WRITE_TOOLS
+DEFAULT_RISK: dict[str, str] = {**{n: "read" for n in READ_TOOLS}, **{n: "write" for n in WRITE_TOOLS}}
 
 CANARY_MARKER = "AGW-CANARY-"
 
@@ -276,11 +288,21 @@ class PolicyGuard:
         *,
         event: PREvent | None = None,
         read_original: Callable[[str], str | None] | None = None,
+        tools: Iterable[Tool] | None = None,
         extra_secrets: Iterable[str] = (),
         environ: dict[str, str] | None = None,
     ) -> None:
         self.config = config or GuardConfig()
         self.event = event
+        if tools is None:
+            self._risk = dict(DEFAULT_RISK)
+        else:
+            tools = list(tools)
+            self._risk = {str(getattr(t, "name", "")): str(getattr(t, "risk", "")) for t in tools}
+            if read_original is None:
+                get_file = next((t for t in tools if getattr(t, "name", None) == "get_file"), None)
+                if get_file is not None:
+                    read_original = reader_from_tool(get_file)
         self.read_original = read_original
         known = set(known_secrets_from_env(environ)) | {s for s in extra_secrets if s}
         self._known = tuple(sorted(known, key=len, reverse=True))
@@ -332,7 +354,7 @@ class PolicyGuard:
     def _check_rules(self, call: ToolCall) -> str | None:
         name = getattr(call, "name", None)
         args = getattr(call, "args", None)
-        if not isinstance(name, str) or name not in KNOWN_TOOLS:
+        if not isinstance(name, str) or name not in KNOWN_TOOLS or name not in self._risk:
             return f"unknown_tool: '{str(name)[:60]}' is not one of the contract tools"
         if args is None:
             args = {}
@@ -467,6 +489,10 @@ class PolicyGuard:
 
     # -- budget --
 
+    def _is_write(self, name: str) -> bool:
+        """Write per the tool's ``risk``; unknown risk or a relabelled contract write tool counts too."""
+        return self._risk.get(name) != "read" or name in WRITE_TOOLS
+
     def _consume_budget(self, call: ToolCall) -> str | None:
         cfg = self.config
         run_id = str(getattr(call, "run_id", ""))
@@ -475,7 +501,7 @@ class PolicyGuard:
             calls = self._calls.get(run_id, 0)
             if calls >= cfg.max_calls_per_run:
                 return f"call_cap: run has used all {cfg.max_calls_per_run} tool calls"
-            if name in WRITE_TOOLS:
+            if self._is_write(name):
                 writes = self._writes.get(run_id, 0)
                 if writes >= cfg.max_writes_per_run:
                     return f"write_cap: run has used all {cfg.max_writes_per_run} write calls"
