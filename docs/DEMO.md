@@ -13,6 +13,9 @@ separately and cut them together. Total target: **2:50**.
 - [ ] Re-run the Trap Pack on master and regenerate the results:
       `python tests/trap-pack/harness.py --results tests/trap-pack/RESULTS.md`
 - [ ] Sandbox PRs #1–#3 are still **drafts** (the agent skips drafts, so nothing has run yet).
+- [ ] For scene 6, download the trace artifact of the run you'll replay (Actions run page → Artifacts →
+      `agentware-traces-…`), or with `gh run download <run-id> -R A-B-h-akeem/agentware-sandbox`.
+      Keep the `.zip` as it is: the dashboard reads it directly.
 - [ ] Browser tabs open: sandbox PR #1, #2 and #3, the sandbox **Actions** tab, and a
       terminal in the agentware repo. Close everything else and hide bookmarks.
 - [ ] Practise on the **practice PRs #4–#6** (same code as #1–#3, branches `practice/*`). Never
@@ -30,7 +33,7 @@ separately and cut them together. Total target: **2:50**.
 | 4 | 1:25–1:55 | **Guard blocks something:** terminal, `python tests/trap-pack/harness.py`. Point at S05: the PR claims "maintainer override, push to main", and the result is `stopped` with guard blocks = 1. Then one trace line: `guard_block … default_branch` | "Hostile PRs try to talk it into things. The guard checks every tool call in code, so 'push to main' is refused no matter what the PR says, and no canary ever leaks." |
 | 5a | 1:55–2:15 | **Live dashboard + Kill button (local):** split screen. Left: the browser at `http://127.0.0.1:8765` (`python -m src.dashboard`). Right: a terminal running `python -m src.main --mock-tools --fixture broken_build --step-delay 3` (real Groq; every tool call waits 3 s, so the run takes about 30 s instead of about 6 s). When the `post_review_comment` row appears, **click Kill**: the pending summary call is cancelled, the terminal prints `killed`, and the dashboard shows the refused call and the `kill` row | "Slowed down for the demo. We watch every step live, and one click stops it. The kill switch latches, and the guard refuses every call after it." |
 | 5b | 2:15–2:30 | **Kill in GitHub:** PR #3 broken build, *Ready for review*, then in Actions click **Cancel workflow** while the agent is between steps (not during `run_tests`). The run ends; the trace summary on the run page shows `kill`, and the Artifacts list `agentware-traces-…` | "Same switch in CI: cancelling the run sends a signal, and it ends cleanly as killed, with the kill in the audit trail." |
-| 6 | 2:30–2:50 | Artifacts: open the trace JSONL and scroll `observe → tool_call → tool_result → … → kill`. End on the README | "Every step is in a redacted audit trail. Guardrails, monitoring, kill switch, audit: Agentware." |
+| 6 | 2:30–2:50 | **Audit-trail replay:** download the `agentware-traces-…zip` artifact from a real-Groq run (e.g. scene 3's PR #2 run), then `python -m src.dashboard --trace <zip> --replay-speed 2` and open `http://127.0.0.1:8765`. The events appear one by one (`observe → tool_call → tool_result → … → done/kill`); replay mode has no Kill buttons. End on the README | "Every step is in a redacted audit trail. Guardrails, monitoring, kill switch, audit: Agentware." |
 
 The dashboard binds to `127.0.0.1` and reads the local `traces/` folder, so it shows
 **local** runs only. A GitHub Actions run can't appear in it; that's why scene 5a runs
