@@ -567,3 +567,152 @@ def test_main_reports_port_in_use(tmp_path, capsys):
         assert "cannot listen" in capsys.readouterr().err
     finally:
         server.server_close()
+
+
+# -- tool_result / guard_block inherit their call's origin ---------------------
+
+def tags(html):
+    """LLM/AGENT tag of each tool row, in order."""
+    return [t.upper() for t in re.findall(r'class="tag (agent|llm)"', html)]
+
+
+def lines(*events):
+    return [json.dumps(e) for e in events]
+
+
+def call(name, internal=None, **payload):
+    p = {"name": name, "args": {}, **payload}
+    if internal is not None:
+        p["internal"] = internal
+    return ev("tool_call", p)
+
+
+def result(name, **payload):
+    return ev("tool_result", {"name": name, "ok": True, **payload})
+
+
+def test_result_of_internal_call_is_agent():
+    out = render_lines(lines(call("get_file", True), result("get_file")))
+    assert tags(out) == ["AGENT", "AGENT"]
+    assert {"internal", "origin-agent"} <= set(classes(out.split("\n")[1]))
+
+
+def test_result_of_normal_call_is_llm():
+    out = render_lines(lines(call("get_file", False), result("get_file")))
+    assert tags(out) == ["LLM", "LLM"]
+    assert "origin-llm" in classes(out.split("\n")[1])
+
+
+def test_interleaved_same_name_calls_pair_in_order():
+    out = render_lines(lines(call("get_file", True), call("get_file", False),
+                             result("get_file"), result("get_file")))
+    assert tags(out) == ["AGENT", "LLM", "AGENT", "LLM"]
+    out = render_lines(lines(call("get_file", False), call("get_file", True),
+                             result("get_file"), result("get_file")))
+    assert tags(out) == ["LLM", "AGENT", "LLM", "AGENT"]
+
+
+def test_nested_calls_with_different_names_pair_by_name():
+    # push_fix (LLM) runs the trivial-fix check, which calls get_file itself.
+    out = render_lines(lines(call("push_fix", False), call("get_file", True),
+                             result("get_file"), result("push_fix")))
+    assert tags(out) == ["LLM", "AGENT", "AGENT", "LLM"]
+
+
+@pytest.mark.parametrize("call_internal, own, expected", [(True, False, "LLM"), (False, True, "AGENT")])
+def test_result_own_internal_wins_and_still_consumes_the_call(call_internal, own, expected):
+    out = render_lines(lines(call("get_file", call_internal), result("get_file", internal=own),
+                             call("get_file", False), result("get_file")))
+    assert tags(out)[1] == expected and tags(out)[3] == "LLM"
+
+
+def test_unpaired_result_is_llm_and_names_do_not_cross():
+    out = render_lines(lines(result("get_file"), call("get_ci_log", True), result("get_pr_diff")))
+    assert tags(out) == ["LLM", "AGENT", "LLM"]
+
+
+def test_guard_block_consumes_its_call():
+    # The LLM's post_summary is blocked, then the agent posts its own stop summary.
+    out = render_lines(lines(call("post_summary", False),
+                             ev("guard_block", {"name": "post_summary", "reason": "write_cap: x"}),
+                             call("post_summary", True), result("post_summary")))
+    assert tags(out) == ["LLM", "LLM", "AGENT", "AGENT"]
+
+
+def test_guard_block_of_internal_call_is_agent():
+    out = render_lines(lines(call("post_summary", True),
+                             ev("guard_block", {"name": "post_summary", "reason": "leak: x"})))
+    assert tags(out) == ["AGENT", "AGENT"]
+
+
+def test_render_event_without_tracker_is_unchanged():
+    assert tags(render_event(result("get_file"))) == ["LLM"]
+    assert tags(render_event(result("get_file", internal=True))) == ["AGENT"]
+
+
+def test_tracker_copy_is_independent():
+    t = render.OriginTracker()
+    t.feed(call("get_file", True))
+    c = t.copy()
+    assert c.origin(result("get_file")) is True
+    assert t.origin(result("get_file")) is True     # the original still has its call
+    assert c.origin(result("get_file")) is False
+
+
+def test_corrupt_and_non_tool_lines_do_not_disturb_pairing():
+    out = render_lines([json.dumps(call("get_file", True)), "{not json", json.dumps(ev("decide", {})),
+                        json.dumps(result("get_file"))])
+    assert tags(out) == ["AGENT", "AGENT"]
+
+
+def test_live_result_in_a_later_poll_inherits_origin(dash):
+    write_trace(dash, "r1", [call("get_file", True)])
+    _, _, data = request(dash, "GET", "/api/events?run=r1&offset=0")
+    assert tags(data["html"]) == ["AGENT"]
+    off = data["offset"]
+    write_trace(dash, "r1", [result("get_file")])
+    _, _, data = request(dash, "GET", f"/api/events?run=r1&offset={off}")
+    assert tags(data["html"]) == ["AGENT"]
+    # Polling the same offset again (a second tab) gives the same answer.
+    _, _, again = request(dash, "GET", f"/api/events?run=r1&offset={off}")
+    assert again["html"] == data["html"]
+
+
+def test_live_pairing_rebuilt_on_cache_miss(dash, tmp_path):
+    write_trace(dash, "r1", [call("get_file", True), ev("decide", {"x": 1})])
+    _, _, data = request(dash, "GET", "/api/events?run=r1&offset=0")
+    off = data["offset"]
+    write_trace(dash, "r1", [result("get_file")])
+    fresh = make_server(dash.trace_dir, tmp_path / "kill", port=0)   # e.g. the dashboard restarted
+    t = threading.Thread(target=fresh.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    t.start()
+    try:
+        _, _, data = request(fresh, "GET", f"/api/events?run=r1&offset={off}")
+        assert tags(data["html"]) == ["AGENT"]
+    finally:
+        fresh.shutdown()
+        fresh.server_close()
+
+
+def test_live_pairing_is_per_run(dash):
+    write_trace(dash, "ra", [call("get_file", True)])
+    write_trace(dash, "rb", [result("get_file")])
+    request(dash, "GET", "/api/events?run=ra&offset=0")
+    _, _, data = request(dash, "GET", "/api/events?run=rb&offset=0")
+    assert tags(data["html"]) == ["LLM"]
+
+
+def test_live_reset_starts_pairing_fresh(dash):
+    path = write_trace(dash, "r1", [call("get_file", True), call("get_file", True)])
+    _, _, data = request(dash, "GET", "/api/events?run=r1&offset=0")
+    path.write_text(json.dumps(result("get_file")) + "\n", encoding="utf-8")   # rewritten, shorter
+    _, _, data = request(dash, "GET", f"/api/events?run=r1&offset={data['offset']}")
+    assert data["reset"] and tags(data["html"]) == ["LLM"]
+
+
+def test_read_prefix_matches_polls(tmp_path):
+    from src.dashboard.server import read_prefix
+    p = tmp_path / "t.jsonl"
+    p.write_bytes(b"a\nbb\nccc\n")
+    assert read_prefix(p, 5) == ["a", "bb"]
+    assert read_prefix(p, 0) == []

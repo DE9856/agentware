@@ -41,6 +41,12 @@ Trace data is untrusted (PR text, diffs, CI logs), so:
   ``localhost:<port>`` (stops DNS rebinding), and the kill POST must be
   same-origin JSON (stops another web page from posting a kill).
 
+Each poll renders only the new lines, but a ``tool_result`` takes its LLM/AGENT
+origin from a ``tool_call`` that an earlier poll returned. So the pairing state
+at the end of each poll is cached per ``(run, offset)`` (``OriginCache``). On a
+miss (another tab, a restart, an evicted entry) it is rebuilt from the lines
+before ``offset``.
+
 Before any error response the server reads and discards the request body (up
 to ``MAX_BODY`` bytes, per ``Content-Length``), and every response carries
 ``Connection: close``. Refusing a POST without reading its body made Windows
@@ -54,13 +60,15 @@ import os
 import socket
 import socketserver
 import sys
+import threading
+from collections import OrderedDict
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Iterable, Sequence
 from urllib.parse import parse_qs, urlsplit
 
-from src.dashboard.render import render_lines
+from src.dashboard.render import OriginTracker, render_lines
 from src.dashboard.replay import ReplayError, ReplayStore, load_trace
 from src.safety.killswitch import ALL, FileKillSwitch
 from src.safety.tracer import safe_run_id
@@ -70,6 +78,7 @@ DEFAULT_PORT = 8765
 MAX_POLL_BYTES = 256 * 1024
 MAX_BODY = 4096
 MAX_RUNS = 200
+MAX_ORIGIN_STATES = 64
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -127,6 +136,51 @@ def read_new_lines(path: str | os.PathLike[str], offset: int,
             pos += len(block)
 
 
+def read_prefix(path: str | os.PathLike[str], end: int) -> list[str]:
+    """The lines before byte ``end``, split the same way the polls that reached ``end`` split them."""
+    lines: list[str] = []
+    offset = 0
+    while offset < end:
+        got, new_offset, reset = read_new_lines(path, offset, min(MAX_POLL_BYTES, end - offset))
+        if reset or new_offset <= offset:
+            break
+        lines += got
+        offset = new_offset
+    return lines
+
+
+class OriginCache:
+    """``OriginTracker`` state at the end of recent polls, keyed by ``(run, offset)``.
+
+    Thread-safe. ``get`` always returns a private copy, so concurrent polls
+    never share one tracker.
+    """
+
+    def __init__(self, limit: int = MAX_ORIGIN_STATES) -> None:
+        self.limit = limit
+        self._states: OrderedDict[tuple[str, int], OriginTracker] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, run: str, offset: int, prefix: Callable[[], Iterable[str]]) -> OriginTracker:
+        if offset <= 0:
+            return OriginTracker()
+        with self._lock:
+            hit = self._states.get((run, offset))
+            if hit is not None:
+                self._states.move_to_end((run, offset))
+                return hit.copy()
+        tracker = OriginTracker()
+        tracker.feed_lines(prefix())
+        return tracker
+
+    def put(self, run: str, offset: int, tracker: OriginTracker) -> None:
+        with self._lock:
+            self._states[(run, offset)] = tracker.copy()
+            self._states.move_to_end((run, offset))
+            while len(self._states) > self.limit:
+                self._states.popitem(last=False)
+
+
 def list_runs(trace_dir: Path, ks: FileKillSwitch, limit: int = MAX_RUNS) -> list[dict[str, Any]]:
     try:
         files = [p for p in trace_dir.glob("*.jsonl") if p.is_file()]
@@ -162,6 +216,7 @@ class DashboardServer(ThreadingHTTPServer):
                  replay: ReplayStore | None = None) -> None:
         self.trace_dir = Path(trace_dir)
         self.replay = replay
+        self.origins = OriginCache()
         # Replay mode never creates a kill switch, so nothing can write a flag.
         self.killswitch: FileKillSwitch | None = (
             None if replay is not None else killswitch or FileKillSwitch(kill_dir))
@@ -299,8 +354,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             got = replay.poll(run, offset) if replay else None
             if got is None:
                 return self._error(HTTPStatus.NOT_FOUND, "no such run")
+            start = 0 if got["reset"] else offset
+            lines_all = replay.runs[run].lines
+            html = self._render(run, start, got["offset"], got["lines"], lambda: lines_all[:start])
             return self._json(HTTPStatus.OK, {
-                "html": render_lines(got["lines"]), "offset": got["offset"], "reset": got["reset"],
+                "html": html, "offset": got["offset"], "reset": got["reset"],
                 "count": len(got["lines"]), "more": got["more"], "done": got["done"],
                 "kill": None})
         root = self.server.trace_dir.resolve()
@@ -313,9 +371,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
             lines, new_offset, reset = read_new_lines(path, offset)
         except OSError as exc:
             return self._error(HTTPStatus.INTERNAL_SERVER_ERROR, f"read failed: {exc.__class__.__name__}")
-        self._json(HTTPStatus.OK, {"html": render_lines(lines), "offset": new_offset,
+        start = 0 if reset else offset
+        try:
+            html = self._render(run, start, new_offset, lines, lambda: read_prefix(path, start))
+        except OSError as exc:
+            return self._error(HTTPStatus.INTERNAL_SERVER_ERROR, f"read failed: {exc.__class__.__name__}")
+        self._json(HTTPStatus.OK, {"html": html, "offset": new_offset,
                                    "reset": reset, "count": len(lines),
                                    "more": False, "kill": ks.status(run)})
+
+    def _render(self, run: str, start: int, end: int, lines: list[str],
+                prefix: Callable[[], Iterable[str]]) -> str:
+        """Rows for ``lines`` (from ``start`` to ``end``), with call/result pairing carried across polls."""
+        tracker = self.server.origins.get(run, start, prefix)
+        html = render_lines(lines, tracker)
+        self.server.origins.put(run, end, tracker)
+        return html
 
     def do_POST(self) -> None:
         if not self._host_ok():
