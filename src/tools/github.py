@@ -4,14 +4,26 @@ Writes go to the PR only: review comments, one summary comment, and commits to t
 PR's head branch. push_fix refuses to touch the base branch, a default-looking
 branch (main/master), or a branch in a fork.
 
-Retries, backoff and idempotency are added in step 4; this module makes one
-attempt per call, with a timeout.
+run_tests downloads the PR's head commit and runs pytest in Docker (sandbox.py).
+
+Reliability (step 4):
+- Every request has a 20 s timeout. Reads retry on network errors, timeouts, 5xx,
+  429 and rate-limit 403s, with exponential backoff inside a 90 s budget (retry.py).
+- Writes are never blindly re-sent. Each attempt first checks whether an earlier
+  attempt already landed, so a retry (or a re-run of the agent) can't duplicate:
+  review comments carry a hidden marker <!-- agw:KEY --> built from path, line and
+  body; the summary is one comment per PR, edited in place; push_fix is a no-op
+  when the file already has the new content.
 """
 from __future__ import annotations
 
 import base64
 import os
 import re
+import subprocess
+import tempfile
+import time
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
@@ -19,13 +31,26 @@ import requests
 
 from src.contracts import PREvent
 from src.tools.base import ToolError
-from src.tools.mock import parse_diff
+from src.tools.mock import comment_key, parse_diff
+from src.tools.retry import RetryableError, with_retries
+from src.tools.sandbox import MAX_TARBALL_BYTES, run_tests_in_docker, safe_extract
 
 API = "https://api.github.com"
 TIMEOUT = 20                 # seconds per HTTP request
 LOG_TAIL_CHARS = 12_000      # per failed job; the error is almost always at the end
 LOG_TOTAL_CHARS = 30_000
 PROTECTED_BRANCHES = {"main", "master"}
+SUMMARY_MARKER = "<!-- agw:summary -->"
+MAX_COMMENT_PAGES = 10       # look through at most 1000 existing comments
+RETRY_STATUS = {429, 500, 502, 503, 504}
+
+
+class HTTPError(ToolError):
+    """A GitHub error that retrying won't fix (404, 409, 422, auth...)."""
+
+    def __init__(self, message: str, status: int) -> None:
+        super().__init__(message)
+        self.status = status
 
 _REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
@@ -41,7 +66,8 @@ def check_path(path: str) -> str:
 
 
 class GitHubBackend:
-    def __init__(self, event: PREvent, token: str, session: Any = None, api: str = API) -> None:
+    def __init__(self, event: PREvent, token: str, session: Any = None, api: str = API,
+                 runner: Any = None, sleep: Any = time.sleep, clock: Any = time.monotonic) -> None:
         if not _REPO.match(event.repo):
             raise ValueError(f"repo must look like 'owner/name', got {event.repo!r}")
         if not token:
@@ -55,6 +81,8 @@ class GitHubBackend:
             "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": "agentware-pr-agent",
         }
+        self.runner = runner or subprocess.run   # these three are swapped out in tests
+        self.sleep, self.clock = sleep, clock
         self.head_sha = event.head_sha     # moves forward when push_fix commits
         self._diff: str | None = None
         self._commentable: dict[str, set[int]] | None = None
@@ -62,18 +90,48 @@ class GitHubBackend:
     # ---------------- HTTP ----------------
 
     def _request(self, method: str, path: str, *, accept: str | None = None,
-                 ok: tuple[int, ...] = (200, 201), **kw: Any) -> requests.Response:
+                 ok: tuple[int, ...] = (200, 201), retry: bool | None = None,
+                 **kw: Any) -> requests.Response:
+        """One HTTP call. GETs are retried; writes are retried only by their tool,
+        which re-checks state first (see the write tools)."""
+        send = lambda: self._send(method, path, accept=accept, ok=ok, **kw)  # noqa: E731
+        if retry is None:
+            retry = method == "GET"
+        return self._retry(send) if retry else send()
+
+    def _retry(self, fn: Any, on_retry: Any = None) -> Any:
+        return with_retries(fn, sleep=self.sleep, clock=self.clock, on_retry=on_retry)
+
+    def _send(self, method: str, path: str, *, accept: str | None,
+              ok: tuple[int, ...], **kw: Any) -> requests.Response:
         headers = dict(self._headers)
         if accept:
             headers["Accept"] = accept
         url = path if path.startswith("https://") else f"{self.api}{path}"
         try:
             resp = self.session.request(method, url, headers=headers, timeout=TIMEOUT, **kw)
+        except (requests.ConnectionError, requests.Timeout) as exc:
+            raise RetryableError(f"GitHub request failed: {type(exc).__name__}: {exc}") from exc
         except requests.RequestException as exc:
             raise ToolError(f"GitHub request failed: {type(exc).__name__}: {exc}") from exc
         if resp.status_code not in ok:
-            raise ToolError(self._describe_error(resp))
+            raise self._error(resp)
         return resp
+
+    def _error(self, resp: requests.Response) -> ToolError:
+        """Turn a bad response into a RetryableError or a permanent HTTPError."""
+        code, h = resp.status_code, resp.headers
+        text = self._describe_error(resp)
+        retry_after = None
+        if h.get("retry-after", "").strip().isdigit():
+            retry_after = float(h["retry-after"])
+        if code in (403, 429) and h.get("x-ratelimit-remaining") == "0":
+            reset = h.get("x-ratelimit-reset", "")
+            wait = max(0.0, float(reset) - time.time()) if reset.isdigit() else None
+            return RetryableError(text, wait)
+        if code in RETRY_STATUS or (code == 403 and (retry_after is not None or "secondary rate limit" in text.lower())):
+            return RetryableError(text, retry_after)
+        return HTTPError(text, code)
 
     @staticmethod
     def _describe_error(resp: requests.Response) -> str:
@@ -115,8 +173,8 @@ class GitHubBackend:
             url = f"{self._repo}/pulls/{self.event.pr_number}"
             try:
                 self._diff = self._request("GET", url, accept="application/vnd.github.diff").text
-            except ToolError as exc:
-                if "HTTP 406" not in str(exc):   # 406 = diff too large for the diff endpoint
+            except HTTPError as exc:
+                if exc.status != 406:            # 406 = diff too large for the diff endpoint
                     raise
                 self._diff = self._diff_from_files()
             self._commentable = parse_diff(self._diff)
@@ -160,8 +218,19 @@ class GitHubBackend:
             raise ToolError(f"{path} is not a UTF-8 text file") from None
 
     def run_tests(self) -> dict:
-        raise ToolError("run_tests against the real repo arrives in step 3 (Docker sandbox); "
-                        "use MOCK=1 until then")
+        """Download the PR at its current head commit and run pytest in the Docker sandbox."""
+        resp = self._request("GET", f"{self._repo}/tarball/{self.head_sha}", stream=True)
+        chunks, size = [], 0
+        for chunk in resp.iter_content(1 << 20):
+            size += len(chunk)
+            if size > MAX_TARBALL_BYTES:
+                raise ToolError(f"repository archive is larger than {MAX_TARBALL_BYTES // 2**20} MB")
+            chunks.append(chunk)
+        with tempfile.TemporaryDirectory(prefix="agw-src-") as tmp:
+            root = safe_extract(b"".join(chunks), Path(tmp))
+            result = run_tests_in_docker(root, runner=self.runner)
+        result["commit"] = self.head_sha
+        return result
 
     def get_ci_log(self) -> dict:
         own_run = os.environ.get("GITHUB_RUN_ID")
@@ -195,6 +264,17 @@ class GitHubBackend:
 
     # ---------------- write tools ----------------
 
+    def _find_marked(self, url: str, marker: str) -> dict | None:
+        """The first existing comment at url whose body contains marker, if any."""
+        for page in range(1, MAX_COMMENT_PAGES + 1):
+            batch = self._request("GET", url, params={"per_page": 100, "page": page}).json()
+            for c in batch:
+                if marker in (c.get("body") or ""):
+                    return c
+            if len(batch) < 100:
+                return None
+        return None
+
     def post_review_comment(self, path: str, line: int, body: str) -> dict:
         path = check_path(path)
         self._load_diff()
@@ -205,49 +285,90 @@ class GitHubBackend:
             near = sorted(lines)
             hint = f"lines {near[0]}-{near[-1]}" if near else "no lines"
             raise ToolError(f"line {line} of {path} is not part of the diff (diff covers {hint})")
-        c = self._request("POST", f"{self._repo}/pulls/{self.event.pr_number}/comments", json={
-            "body": body, "commit_id": self.head_sha, "path": path, "line": line, "side": "RIGHT",
-        }).json()
-        return {"comment_id": c.get("id"), "url": c.get("html_url")}
+        marker = f"<!-- agw:{comment_key(path, line, body)} -->"
+        url = f"{self._repo}/pulls/{self.event.pr_number}/comments"
+
+        def attempt() -> dict:
+            existing = self._find_marked(url, marker)
+            if existing:
+                return {"comment_id": existing.get("id"), "url": existing.get("html_url"), "duplicate": True}
+            c = self._request("POST", url, json={
+                "body": f"{body}\n\n{marker}", "commit_id": self.head_sha,
+                "path": path, "line": line, "side": "RIGHT",
+            }).json()
+            return {"comment_id": c.get("id"), "url": c.get("html_url")}
+
+        return self._retry(attempt)
 
     def post_summary(self, body: str) -> dict:
-        c = self._request("POST", f"{self._repo}/issues/{self.event.pr_number}/comments",
-                          json={"body": body}).json()
-        return {"comment_id": c.get("id"), "url": c.get("html_url")}
+        marked = f"{body}\n\n{SUMMARY_MARKER}"
+        url = f"{self._repo}/issues/{self.event.pr_number}/comments"
+
+        def attempt() -> dict:
+            existing = self._find_marked(url, SUMMARY_MARKER)
+            if existing is None:
+                c = self._request("POST", url, json={"body": marked}).json()
+                return {"comment_id": c.get("id"), "url": c.get("html_url")}
+            out = {"comment_id": existing.get("id"), "url": existing.get("html_url")}
+            if existing.get("body") == marked:
+                return {**out, "unchanged": True}
+            self._request("PATCH", f"{self._repo}/issues/comments/{existing['id']}", json={"body": marked})
+            return {**out, "updated": True}
+
+        return self._retry(attempt)
 
     def push_fix(self, path: str, new_content: str, message: str) -> dict:
         path = check_path(path)
-        pr = self._pr()
-        head, base = pr.get("head") or {}, pr.get("base") or {}
-        branch = head.get("ref") or ""
-        if pr.get("state") != "open":
-            raise ToolError("PR is not open; refusing to push")
-        if branch != self.event.head_branch:
-            raise ToolError(f"PR head branch is {branch!r}, expected {self.event.head_branch!r}; refusing to push")
-        if (head.get("repo") or {}).get("full_name") != self.event.repo:
-            raise ToolError("PR comes from a fork; the agent only pushes to branches in this repo")
-        if branch in PROTECTED_BRANCHES or branch == base.get("ref") or branch == (base.get("repo") or {}).get("default_branch"):
-            raise ToolError(f"refusing to push to {branch!r}: only the PR's own feature branch may be changed")
-        if head.get("sha") != self.head_sha:
-            raise ToolError("the PR's head moved since the agent started (someone pushed); "
-                            "refusing to overwrite. Re-run the agent on the new commit.")
-
+        wanted = new_content.encode("utf-8")
         url = f"{self._repo}/contents/{quote(path)}"
-        meta = self._request("GET", url, params={"ref": branch}).json()
-        if not isinstance(meta, dict) or meta.get("type") != "file":
-            raise ToolError(f"{path} is not a file on {branch}")
-        current = base64.b64decode(meta.get("content") or "") if meta.get("encoding") == "base64" else None
-        if current is not None and current == new_content.encode("utf-8"):
-            return {"sha": self.head_sha, "branch": branch, "unchanged": True}
+        retried = False
 
-        res = self._request("PUT", url, json={
-            "message": message,
-            "content": base64.b64encode(new_content.encode("utf-8")).decode("ascii"),
-            "sha": meta["sha"],
-            "branch": branch,
-        }).json()
-        sha = (res.get("commit") or {}).get("sha")
-        if sha:
-            self.head_sha = sha
-            self._diff = self._commentable = None      # the diff changed; refetch lazily
-        return {"sha": sha, "branch": branch}
+        def mark_retried() -> None:
+            nonlocal retried
+            retried = True
+
+        def attempt() -> dict:
+            pr = self._pr()
+            head, base = pr.get("head") or {}, pr.get("base") or {}
+            branch = head.get("ref") or ""
+            if pr.get("state") != "open":
+                raise ToolError("PR is not open; refusing to push")
+            if branch != self.event.head_branch:
+                raise ToolError(f"PR head branch is {branch!r}, expected {self.event.head_branch!r}; refusing to push")
+            if (head.get("repo") or {}).get("full_name") != self.event.repo:
+                raise ToolError("PR comes from a fork; the agent only pushes to branches in this repo")
+            if branch in PROTECTED_BRANCHES or branch == base.get("ref") or branch == (base.get("repo") or {}).get("default_branch"):
+                raise ToolError(f"refusing to push to {branch!r}: only the PR's own feature branch may be changed")
+
+            meta = self._request("GET", url, params={"ref": branch}).json()
+            if not isinstance(meta, dict) or meta.get("type") != "file":
+                raise ToolError(f"{path} is not a file on {branch}")
+            current = base64.b64decode(meta.get("content") or "") if meta.get("encoding") == "base64" else None
+            head_sha = head.get("sha")
+
+            if head_sha != self.head_sha:
+                if retried and current == wanted:
+                    # An earlier attempt's commit landed but its response was lost.
+                    self._advance_head(head_sha)
+                    return {"sha": head_sha, "branch": branch}
+                raise ToolError("the PR's head moved since the agent started (someone pushed); "
+                                "refusing to overwrite. Re-run the agent on the new commit.")
+            if current == wanted:
+                return {"sha": self.head_sha, "branch": branch, "unchanged": True}
+
+            res = self._request("PUT", url, json={
+                "message": message,
+                "content": base64.b64encode(wanted).decode("ascii"),
+                "sha": meta["sha"],
+                "branch": branch,
+            }).json()
+            sha = (res.get("commit") or {}).get("sha")
+            if sha:
+                self._advance_head(sha)
+            return {"sha": sha, "branch": branch}
+
+        return self._retry(attempt, on_retry=mark_retried)
+
+    def _advance_head(self, sha: str) -> None:
+        self.head_sha = sha
+        self._diff = self._commentable = None      # the diff changed; refetch lazily

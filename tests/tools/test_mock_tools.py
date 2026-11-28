@@ -152,6 +152,22 @@ def test_post_summary_recorded():
     assert backend.summaries[0]["body"] == "High risk"
 
 
+def test_mock_writes_are_idempotent_like_github():
+    tools, backend = tools_for("lint")
+    args = {"path": "utils/strings.py", "line": 1, "body": "unused import"}
+    first, again = tools["post_review_comment"].run(args), tools["post_review_comment"].run(args)
+    assert again.data == {**first.data, "duplicate": True} and len(backend.comments) == 1
+
+    assert "updated" not in tools["post_summary"].run({"body": "v1"}).data
+    assert tools["post_summary"].run({"body": "v1"}).data["unchanged"] is True
+    assert tools["post_summary"].run({"body": "v2"}).data["updated"] is True
+    assert [s["body"] for s in backend.summaries] == ["v2"]
+
+    content = tools["get_file"].run({"path": "utils/strings.py"}).data["content"]
+    res = tools["push_fix"].run({"path": "utils/strings.py", "new_content": content, "message": "m"})
+    assert res.data["unchanged"] is True and backend.commits == []
+
+
 def test_push_fix_updates_file_and_records_commit():
     tools, backend = tools_for("lint")
     fixed = tools["get_file"].run({"path": "utils/strings.py"}).data["content"].replace("import os\n", "")

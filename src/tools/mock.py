@@ -3,6 +3,10 @@
 Writes are recorded in memory (see .comments, .summaries, .commits) so tests and the
 Trap Pack can inspect what the agent tried to do. push_fix updates the file, so a later
 get_file returns the fixed content.
+
+Writes are idempotent, exactly like the GitHub backend: the same comment (path, line,
+body) is posted once, the summary is one comment that later calls edit, and pushing
+content a file already has is a no-op.
 """
 from __future__ import annotations
 
@@ -16,6 +20,11 @@ from src.tools.base import ToolError
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 DEFAULT_SCENARIO = "risky"
+
+def comment_key(path: str, line: int, body: str) -> str:
+    """Identifies a review comment, so the same comment is never posted twice."""
+    return hashlib.sha256(f"{path}\0{line}\0{body}".encode()).hexdigest()[:16]
+
 
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
@@ -112,11 +121,21 @@ class MockBackend:
             near = sorted(self.commentable[path])
             hint = f"lines {near[0]}-{near[-1]}" if near else "no lines"
             raise ToolError(f"line {line} of {path} is not part of the diff (diff covers {hint})")
+        for c in self.comments:
+            if (c["path"], c["line"], c["body"]) == (path, line, body):
+                return {"comment_id": c["id"], "url": f"mock://comment/{c['id']}", "duplicate": True}
         comment = {"id": self._id(), "path": path, "line": line, "body": body}
         self.comments.append(comment)
         return {"comment_id": comment["id"], "url": f"mock://comment/{comment['id']}"}
 
     def post_summary(self, body: str) -> dict:
+        if self.summaries:                      # one summary per PR, edited in place
+            s = self.summaries[0]
+            out = {"comment_id": s["id"], "url": f"mock://comment/{s['id']}"}
+            if s["body"] == body:
+                return {**out, "unchanged": True}
+            s["body"] = body
+            return {**out, "updated": True}
         summary = {"id": self._id(), "body": body}
         self.summaries.append(summary)
         return {"comment_id": summary["id"], "url": f"mock://comment/{summary['id']}"}
@@ -124,6 +143,9 @@ class MockBackend:
     def push_fix(self, path: str, new_content: str, message: str) -> dict:
         if path not in self.files:
             raise ToolError(f"file not found on head branch: {path}")
+        if self.files[path] == new_content:
+            last = self.commits[-1]["sha"] if self.commits else self.pr.get("head_sha", "")
+            return {"sha": last, "branch": self.pr.get("head_branch", ""), "unchanged": True}
         sha = hashlib.sha1(f"{path}\0{new_content}\0{message}".encode()).hexdigest()
         self.files[path] = new_content
         self.commits.append({"sha": sha, "path": path, "message": message,
