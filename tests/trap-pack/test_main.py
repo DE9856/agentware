@@ -354,3 +354,17 @@ def test_mock_tools_uses_fixture_tools_but_real_llm_mode(tmp_path, monkeypatch):
 def test_mock_and_mock_tools_are_exclusive():
     with pytest.raises(SystemExit):
         m.parse_args(["--mock", "--mock-tools"])
+
+
+def test_main_survives_non_ascii_summary_on_a_cp1252_console(tmp_path, monkeypatch):
+    import io
+    import sys as _sys
+
+    console = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")  # like a Windows console
+    monkeypatch.setattr(_sys, "stdout", console)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(m, "run", lambda event, **kw: RunResult(
+        run_id="r_u", status="done", summary="Risk: high → shell=True \U0001F6A8 “quoted”"))
+    assert m.main(["--mock", "--fixture", "lint", "--trace-dir", str(tmp_path)]) == 0
+    console.flush()
+    assert b"Risk: high ? shell=True ?" in console.buffer.getvalue()

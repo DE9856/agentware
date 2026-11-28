@@ -457,7 +457,20 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _safe_console() -> None:
+    """Never crash printing a summary: Windows consoles (cp1252) can't encode every
+    character an LLM writes (arrows, emoji, curly quotes). Replace those instead."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(errors="replace")
+            except (ValueError, OSError):
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _safe_console()
     args = parse_args(argv)
     load_dotenv()
     if args.mock:
