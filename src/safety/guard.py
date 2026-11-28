@@ -19,7 +19,8 @@ returns ``(False, reason)``. Rules:
    given. A risk other than ``"read"``, or a contract write tool labelled
    ``"read"``, still counts as a write (fail closed).
 6. **Link host allowlist.** Posted text (comments, summary, commit message,
-   lines a fix adds) may only link to GitHub hosts. The process-wide
+   lines a fix adds) may only link to GitHub hosts, ``docs.python.org``
+   and ``peps.python.org``. The process-wide
    network allowlist is in ``egress.py``; ``Guard.install_egress()`` turns it on.
 7. **Secret check.** Every outgoing string is scanned with the Tracer's
    secret patterns plus the values of secret-looking env vars, and for the
