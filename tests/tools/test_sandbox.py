@@ -1,6 +1,7 @@
 import io
 import shutil
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -162,12 +163,14 @@ def test_extract_rejects_huge_archive(tmp_path, monkeypatch):
 # ---------------- real Docker (skipped where Docker isn't available) ----------------
 
 def _docker_ok():
-    if shutil.which("docker") is None:
+    # The sandbox only runs on Linux (GitHub's runners). Docker Desktop on Windows
+    # or macOS handles users, mounts and SELinux labels differently, so skip there.
+    if sys.platform != "linux" or shutil.which("docker") is None:
         return False
     return subprocess.run(["docker", "info"], capture_output=True, timeout=20).returncode == 0
 
 
-@pytest.mark.skipif(not _docker_ok(), reason="Docker is not available")
+@pytest.mark.skipif(not _docker_ok(), reason="needs Docker on Linux (the sandbox runs on Linux CI runners)")
 def test_real_docker_runs_tests_without_network(tmp_path):
     (tmp_path / "test_box.py").write_text(
         "import socket, pytest\n"
