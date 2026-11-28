@@ -27,11 +27,14 @@ class RetryableError(ToolError):
         self.retry_after = retry_after
 
 
-def backoff(attempt: int, retry_after: float | None, rand: Callable[[], float] = random.random) -> float:
+_jitter: Callable[[], float] = random.random   # looked up per call, so tests can pin it
+
+
+def backoff(attempt: int, retry_after: float | None, rand: Callable[[], float] | None = None) -> float:
     """Seconds to wait before attempt number attempt+1 (attempt starts at 1)."""
     if retry_after is not None:
         return max(0.0, retry_after)
-    return min(MAX_DELAY, BASE_DELAY * 2 ** (attempt - 1)) * (0.5 + rand())
+    return min(MAX_DELAY, BASE_DELAY * 2 ** (attempt - 1)) * (0.5 + (rand or _jitter)())
 
 
 def with_retries(
