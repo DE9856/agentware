@@ -67,6 +67,25 @@ def test_event_repo_falls_back_to_github_repository():
     assert ev.repo == "o/r"
 
 
+def test_event_from_workflow_pr_env_vars(tmp_path, monkeypatch):
+    # B's reusable workflow passes the PR as PR_* env vars; they win over the payload.
+    path = tmp_path / "event.json"
+    path.write_text(json.dumps(PAYLOAD), encoding="utf-8")
+    env = {"GITHUB_EVENT_PATH": str(path), "GITHUB_SHA": "merge", "PR_REPO": "o/sandbox",
+           "PR_NUMBER": "3", "PR_HEAD_REF": "feat/x", "PR_BASE_REF": "main", "PR_HEAD_SHA": "abc"}
+    assert m.load_event(env, mock=False) == PREvent("o/sandbox", 3, "feat/x", "main", "abc")
+
+
+def test_partial_pr_env_vars_raise():
+    with pytest.raises(ValueError, match="PR_HEAD_SHA"):
+        m.load_event({"PR_NUMBER": "3", "PR_REPO": "o/r", "PR_HEAD_REF": "h", "PR_BASE_REF": "b"})
+
+
+def test_empty_pr_number_falls_through_to_mock():
+    # workflow_dispatch: PR_NUMBER is set but empty.
+    assert m.load_event({"PR_NUMBER": ""}, mock=True, fixture="lint") == mock_event("lint")
+
+
 def test_no_payload_in_mock_mode_uses_fixture_event():
     assert m.load_event(mock=True, fixture="lint") == mock_event("lint")
 
@@ -182,6 +201,44 @@ def test_fake_tracer_redacts_known_secrets(tmp_path):
     assert "supersecret" not in line and "[REDACTED]" in line
 
 
+def test_run_id_is_passed_to_agents_that_accept_it(tmp_path):
+    seen = {}
+
+    def agent(event, tools, guard, tracer, kill, *, run_id=None):
+        seen["run_id"] = run_id
+        return RunResult(run_id=run_id, status="done", summary="ok")
+
+    def old_agent(event, tools, guard, tracer, kill):
+        return RunResult(run_id="theirs", status="done", summary="ok")
+
+    _, event, parts = mock_parts("lint", tmp_path)
+    parts["run_agent"] = agent
+    assert m.run(event, mock=True, trace_dir=tmp_path, run_id="r_mine", **parts).run_id == "r_mine"
+    assert seen["run_id"] == "r_mine"
+    parts["run_agent"] = old_agent
+    assert m.run(event, mock=True, trace_dir=tmp_path, run_id="r_mine", **parts).status == "done"
+
+
+def test_install_egress_uses_guard_and_traces_blocks(tmp_path):
+    calls = {}
+
+    class EgressGuard:
+        def install_egress(self, on_block=None):
+            calls["on_block"] = on_block
+
+    tracer = m.FakeTracer(tmp_path)
+    assert "installed" in m.install_egress(EgressGuard(), tracer, "r_e")
+    calls["on_block"]("socket.getaddrinfo", "evil.example")
+    ev = read_trace(tmp_path, "r_e")[0]
+    assert ev["type"] == "guard_block" and ev["payload"]["egress"] == "evil.example"
+    assert "not enforced" in m.install_egress(m.FakeGuard(mock_event("lint")), tracer, "r_e")
+
+
+def test_resolve_guard_never_returns_a_permissive_guard_silently():
+    guard, note = m.resolve_guard(mock_event("lint"))
+    assert hasattr(guard, "check") and note.startswith("guard: ")
+
+
 def test_resolvers_return_usable_parts(tmp_path):
     agent, _ = m.resolve_run_agent()
     tracer, _ = m.resolve_tracer(tmp_path)
@@ -194,7 +251,7 @@ def test_resolvers_return_usable_parts(tmp_path):
 def test_main_mock_run_writes_trace(tmp_path, monkeypatch, capsys):
     # Pin A's and C's parts to the fakes so this test doesn't depend on their progress.
     monkeypatch.setattr(m, "resolve_run_agent", lambda: (m.fake_run_agent, "run_agent: fake"))
-    monkeypatch.setattr(m, "resolve_guard", lambda ev: (m.FakeGuard(ev), "guard: fake"))
+    monkeypatch.setattr(m, "resolve_guard", lambda ev, *a: (m.FakeGuard(ev), "guard: fake"))
     monkeypatch.setattr(m, "resolve_kill", lambda d: (m.FakeKillSwitch(d), "kill: fake"))
     monkeypatch.chdir(tmp_path)  # so a real .env in the repo is never read
     code = m.main(["--mock", "--fixture", "lint", "--trace-dir", str(tmp_path / "tr")])

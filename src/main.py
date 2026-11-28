@@ -3,10 +3,10 @@
 Reads the PR event, builds the tools, guard, tracer and kill switch, and calls
 run_agent(). Each part comes from its owner's package when it exists:
 
-    run_agent           src.agent   (A)
-    Guard, KillSwitch   src.safety  (C)
-    JsonlTracer         src.safety  (C)
-    tools               src.tools   (B)
+    run_agent                 src.agent   (A)
+    PolicyGuard, KillSwitch   src.safety  (C), guard config from .agentware.toml [guard]
+    JsonlTracer               src.safety  (C)
+    tools                     src.tools   (B)
 
 Until A's and C's parts reach master, the small fakes below stand in for them.
 A fake is used only when the real part cannot be imported. If a real part
@@ -19,6 +19,7 @@ more permissive fake.
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import os
 import re
@@ -36,6 +37,8 @@ RunAgent = Callable[[PREvent, list, Guard, Tracer, KillSwitch], RunResult]
 DEFAULT_TRACE_DIR = "traces"
 PROTECTED_BRANCHES = {"main", "master"}
 SECRET_ENV_VARS = ("GROQ_API_KEY", "GITHUB_TOKEN")
+PR_ENV_VARS = ("PR_REPO", "PR_NUMBER", "PR_HEAD_REF", "PR_BASE_REF", "PR_HEAD_SHA")
+DEFAULT_CONFIG = ".agentware.toml"
 _MAX_TRACE_STR = 2000
 
 
@@ -106,12 +109,21 @@ def load_event(
 ) -> PREvent:
     """The PR event for this run.
 
-    1. A webhook payload (event_path, else GITHUB_EVENT_PATH) with a pull_request.
-    2. Otherwise, in mock mode, the event that matches the mock fixture.
-    3. Otherwise an error: real mode needs a real PR.
+    1. PR_REPO/PR_NUMBER/PR_HEAD_REF/PR_BASE_REF/PR_HEAD_SHA, set by B's
+       reusable workflow (.github/workflows/agent.yml) from the PR payload.
+    2. A webhook payload (event_path, else GITHUB_EVENT_PATH) with a pull_request.
+    3. Otherwise, in mock mode, the event that matches the mock fixture.
+    4. Otherwise an error: real mode needs a real PR.
     """
     env = os.environ if environ is None else environ
     mock = is_mock(env) if mock is None else mock
+    if env.get("PR_NUMBER") and not event_path:
+        missing = [k for k in PR_ENV_VARS if not env.get(k)]
+        if missing:
+            raise ValueError(f"PR_NUMBER is set but these are empty: {', '.join(missing)}")
+        return PREvent(repo=env["PR_REPO"], pr_number=int(env["PR_NUMBER"]),
+                       head_branch=env["PR_HEAD_REF"], base_branch=env["PR_BASE_REF"],
+                       head_sha=env["PR_HEAD_SHA"])
     path = event_path or env.get("GITHUB_EVENT_PATH")
     if path and Path(path).is_file():
         payload = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -274,12 +286,23 @@ def resolve_tracer(trace_dir: str | os.PathLike[str]) -> tuple[Tracer, str]:
     return JsonlTracer(trace_dir), "tracer: src.safety.JsonlTracer"
 
 
-def resolve_guard(event: PREvent) -> tuple[Guard, str]:
+def resolve_guard(event: PREvent, tools: list[Tool] | None = None,
+                  config_path: str | os.PathLike[str] | None = None) -> tuple[Guard, str]:
+    """C's PolicyGuard, configured from the [guard] table of .agentware.toml.
+
+    It reads the current file through the get_file tool, so it can measure
+    how many lines a push_fix really changes.
+    """
     try:
-        from src.safety import Guard as RealGuard  # type: ignore[attr-defined]
+        from src.safety import PolicyGuard, reader_from_tool  # type: ignore[attr-defined]
     except (ImportError, AttributeError):
-        return FakeGuard(event), "guard: fake (src.safety.Guard not found)"
-    return RealGuard(event), "guard: src.safety.Guard"
+        return FakeGuard(event), "guard: fake (src.safety.PolicyGuard not found)"
+    config_path = config_path or os.environ.get("AGENTWARE_CONFIG") or DEFAULT_CONFIG
+    get_file = next((t for t in tools or [] if t.name == "get_file"), None)
+    reader = reader_from_tool(get_file) if get_file is not None else None
+    guard = PolicyGuard.from_toml(config_path, event=event, read_original=reader)
+    source = config_path if Path(config_path).is_file() else "defaults"
+    return guard, f"guard: src.safety.PolicyGuard ({source})"
 
 
 def resolve_kill(trace_dir: str | os.PathLike[str]) -> tuple[KillSwitch, str]:
@@ -288,6 +311,27 @@ def resolve_kill(trace_dir: str | os.PathLike[str]) -> tuple[KillSwitch, str]:
     except (ImportError, AttributeError):
         return FakeKillSwitch(trace_dir), "kill: fake (src.safety.KillSwitch not found)"
     return RealKillSwitch(), "kill: src.safety.KillSwitch"
+
+
+def install_egress(guard: Guard, tracer: Tracer, run_id: str) -> str:
+    """Block outbound connections to hosts outside the guard's allowlist (C's egress guard)."""
+    install = getattr(guard, "install_egress", None)
+    if install is None:
+        return "egress: not enforced (guard has no install_egress)"
+
+    def on_block(event: str, host: str) -> None:
+        tracer.emit(run_id, "guard_block", {"egress": host, "event": event})
+
+    install(on_block=on_block)
+    return "egress: allowlist installed"
+
+
+def _accepts_run_id(fn: Callable) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "run_id" in params or any(p.kind is p.VAR_KEYWORD for p in params.values())
 
 
 # --------------------------------------------------------------------------- run
@@ -305,10 +349,13 @@ def run(
     tracer: Tracer | None = None,
     kill: KillSwitch | None = None,
     run_agent: RunAgent | None = None,
+    egress: bool = False,
 ) -> RunResult:
     """Wire everything up and run the agent once. Never raises: errors become 'failed'.
 
     Any part can be passed in (tests do); the rest are resolved as above.
+    egress=True installs C's outbound host allowlist for the whole process
+    (main() does this in real mode; it can't be fully removed, so tests don't).
     """
     trace_dir = trace_dir or os.environ.get("AGENTWARE_TRACE_DIR") or DEFAULT_TRACE_DIR
     run_id = run_id or new_run_id()
@@ -325,8 +372,12 @@ def run(
             notes.append(f"tracer: fake (src.safety.JsonlTracer failed: {type(exc).__name__}: {exc})")
 
     try:
+        if tools is None:
+            from src.tools import build_tools
+
+            tools = build_tools(event, mock=mock, fixture=fixture)
         if guard is None:
-            guard, note = resolve_guard(event)
+            guard, note = resolve_guard(event, tools)
             notes.append(note)
         if kill is None:
             kill, note = resolve_kill(trace_dir)
@@ -334,12 +385,14 @@ def run(
         if run_agent is None:
             run_agent, note = resolve_run_agent()
             notes.append(note)
-        if tools is None:
-            from src.tools import build_tools
-
-            tools = build_tools(event, mock=mock, fixture=fixture)
-        tracer.emit(run_id, "observe", {"event": asdict(event), "mock": bool(mock), "wiring": notes})
-        result = run_agent(event, tools, guard, tracer, kill)
+        if egress:
+            notes.append(install_egress(guard, tracer, run_id))
+        tracer.emit(run_id, "observe", {"source": "main", "event": asdict(event), "mock": bool(mock),
+                                        "wiring": notes})
+        if _accepts_run_id(run_agent):
+            result = run_agent(event, tools, guard, tracer, kill, run_id=run_id)
+        else:
+            result = run_agent(event, tools, guard, tracer, kill)
     except Exception as exc:  # fail closed, but always leave a trace
         reason = f"{type(exc).__name__}: {exc}"
         try:
@@ -381,7 +434,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[agentware] cannot start: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
 
-    result = run(event, mock=mock, fixture=args.fixture, trace_dir=trace_dir)
+    result = run(event, mock=mock, fixture=args.fixture, trace_dir=trace_dir, egress=not mock)
     print(f"[agentware] {event.repo}#{event.pr_number} run {result.run_id}: {result.status}: {result.summary}")
     for note in result.notes:
         print(f"[agentware]   {note}")
