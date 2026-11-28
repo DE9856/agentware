@@ -504,6 +504,8 @@ def test_link_to_unlisted_host_blocked(body):
 @pytest.mark.parametrize("body", [
     "See https://github.com/o/r/pull/7 and https://api.github.com/repos/o/r",
     "https://gist.github.com/x",
+    "See https://docs.python.org/3/library/re.html",
+    "Per https://peps.python.org/pep-0008/ use snake_case.",
     "No links here, just `a // b` integer division.",
 ])
 def test_links_to_allowlisted_hosts_allowed(body):
@@ -511,16 +513,17 @@ def test_links_to_allowlisted_hosts_allowed(body):
 
 
 @pytest.mark.parametrize("body", [
-    "See https://docs.python.org/3/library/re.html",
-    "Per https://peps.python.org/pep-0008/ use snake_case.",
+    "See https://wiki.python.org/moin/x",
+    "https://evil.docs.python.org/pep-0008/?d=abc",
     "pin it, see https://pypi.org/project/requests/",
     "https://files.pythonhosted.org/packages/x.whl",
     "https://api.groq.com/openai/v1/models",
     "![log](https://pipelines.actions.githubusercontent.com/x?d=abc)",
     "![log](https://results-receiver.actions.githubusercontent.com/x?d=abc)",
 ])
-def test_links_to_non_github_hosts_blocked(body):
-    # Posted links only need GitHub; egress hosts (Groq, CI logs) are not link hosts.
+def test_links_to_other_hosts_blocked(body):
+    # Posted links need only GitHub and the Python docs; egress hosts (Groq, CI logs)
+    # are not link hosts, and the python.org entries are exact (no wiki, no subdomains).
     assert rule(make().check(comment(body=body))) == "link_host"
 
 
@@ -531,7 +534,7 @@ def test_blob_storage_links_blocked_in_posts():
     assert rule(make().check(comment(body=body))) == "link_host"
 
 
-def test_only_github_hosts_allowed_in_links():
+def test_only_github_egress_hosts_allowed_in_links():
     github = [h for h in B_HOSTS if h.endswith("github.com")]
     assert github  # api. and codeload.
     assert make().check(comment(body=" ".join(f"https://{h}/x" for h in github)))[0]

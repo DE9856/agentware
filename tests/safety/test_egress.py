@@ -89,12 +89,20 @@ def test_link_hosts_allow_github(host):
     assert host_allowed(host, DEFAULT_LINK_HOSTS)
 
 
+@pytest.mark.parametrize("host", ["docs.python.org", "peps.python.org", "DOCS.python.org."])
+def test_link_hosts_allow_python_docs(host):
+    assert host_allowed(host, DEFAULT_LINK_HOSTS)
+
+
 @pytest.mark.parametrize("host", [
     "attacker.blob.core.windows.net", "pipelines.actions.githubusercontent.com",
     "results-receiver.actions.githubusercontent.com", "api.groq.com", "pypi.org",
-    "files.pythonhosted.org", "docs.python.org", "peps.python.org", "github.com.evil.test",
+    "files.pythonhosted.org", "github.com.evil.test",
+    # python.org hosts are exact: no wildcard, no apex, no look-alikes
+    "python.org", "wiki.python.org", "evil.docs.python.org", "python.org.evil.test",
+    "docs.python.org.evil.test", "docs-python.org",
 ])
-def test_link_hosts_are_github_only(host):
+def test_link_hosts_block_others(host):
     assert not host_allowed(host, DEFAULT_LINK_HOSTS)
 
 
