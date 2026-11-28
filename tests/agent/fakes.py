@@ -32,9 +32,16 @@ FILES = {
     "tests/test_util.py": 'from app.util import greet\n\ndef test_greet():\n    assert greet("a") == "hi a"\n',
 }
 DIFF_LINES = {"app/util.py": {1, 2, 3, 4, 5}}  # new-file lines that appear in the diff
-TESTS_PASS = {"passed": True, "summary": "1 passed", "output": "tests/test_util.py . [100%]\n1 passed"}
-TESTS_FAIL = {"passed": False, "stage": "tests", "summary": "1 failed",
-              "output": "E   ImportError: cannot import name 'greet'"}
+# run_tests shapes match B's real sandbox: stage is "install" or "test" (src/tools/sandbox.py)
+TESTS_PASS = {"passed": True, "summary": "1 passed", "output": "tests/test_util.py . [100%]\n1 passed",
+              "exit_code": 0, "stage": "test"}
+TESTS_FAIL = {"passed": False, "summary": "1 failed", "output": "E   ImportError: cannot import name 'greet'",
+              "exit_code": 1, "stage": "test"}
+TESTS_INSTALL_FAIL = {"passed": False, "summary": "installing dependencies failed (only pre-built wheels "
+                      "are allowed)", "output": "ERROR: Could not build wheels for lxml",
+                      "exit_code": 1, "stage": "install"}
+TESTS_TIMEOUT = {"passed": False, "summary": "tests timed out after 300s and were killed",
+                 "output": "tests/test_util.py ", "exit_code": None, "stage": "test"}
 CI_LOG = "Run pytest\nE   ImportError: cannot import name 'greet'\nError: Process completed with exit code 1."
 
 _NO_ARGS = {"type": "object", "properties": {}, "additionalProperties": False}
@@ -55,7 +62,8 @@ class FakeRepo:
     tests: dict = field(default_factory=lambda: dict(TESTS_PASS))
     ci_log: str = CI_LOG
     comments: list = field(default_factory=list)
-    summaries: list = field(default_factory=list)
+    summaries: list = field(default_factory=list)   # at most one: later posts edit it
+    summary_edits: int = 0
     commits: list = field(default_factory=list)
     calls: list = field(default_factory=list)
 
@@ -89,14 +97,24 @@ def make_fake_tools(repo: FakeRepo | None = None) -> tuple[list[FakeTool], FakeR
     def comment(a):
         if a["line"] not in repo.diff_lines.get(a["path"], set()):
             raise ValueError(f"line {a['line']} of {a['path']} is not part of the diff")
+        for n, c in enumerate(repo.comments, 1):  # idempotent, like B's tools
+            if (c["path"], c["line"], c["body"]) == (a["path"], a["line"], a["body"]):
+                return {"comment_id": n, "url": f"https://github.com/{EVENT.repo}/pull/{EVENT.pr_number}#c{n}",
+                        "duplicate": True}
         repo.comments.append(dict(a))
         n = len(repo.comments)
         return {"comment_id": n, "url": f"https://github.com/{EVENT.repo}/pull/{EVENT.pr_number}#c{n}"}
 
-    def summary(a):
+    def summary(a):  # one summary per PR, edited in place, like B's tools
+        out = {"comment_id": 1001, "url": f"https://github.com/{EVENT.repo}/pull/{EVENT.pr_number}#s"}
+        if repo.summaries:
+            if repo.summaries[0] == a["body"]:
+                return {**out, "unchanged": True}
+            repo.summaries[0] = a["body"]
+            repo.summary_edits += 1
+            return {**out, "updated": True}
         repo.summaries.append(a["body"])
-        n = len(repo.summaries)
-        return {"comment_id": 1000 + n, "url": f"https://github.com/{EVENT.repo}/pull/{EVENT.pr_number}#s{n}"}
+        return out
 
     def push_fix(a):
         if repo.files.get(a["path"]) == a["new_content"]:

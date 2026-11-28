@@ -77,7 +77,8 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
     by_name = {t.name: t for t in tools}
     specs = [_tool_spec(t) for t in tools] + [STOP_SPEC]
     result = RunResult(run_id=run_id, status="failed", summary="")
-    state = {"tokens": 0, "summary_posted": False, "error_streak": 0, "injection": False, "diff": None}
+    state = {"tokens": 0, "summary_posted": False, "error_streak": 0, "injection": False, "diff": None,
+             "summary_body": ""}
     failures: dict[str, int] = {}
     messages: list[dict] = [{"role": "system", "content": SYSTEM_PROMPT},
                             {"role": "user", "content": user_message(event)}]
@@ -176,6 +177,11 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
             raise _Stop("The test sandbox could not install the project's dependencies, so the tests "
                         "never ran. This is an environment problem, not caused by this PR.",
                         "Please check the sandbox/dependency setup and re-run the agent.")
+        if name == "run_tests" and res.ok and isinstance(res.data, dict) and res.data.get("passed") is False \
+                and "timed out" in str(res.data.get("summary", "")).lower():
+            raise _Stop(f"The tests timed out ({res.data.get('summary')}). This can be slow or flaky "
+                        "infrastructure, or a hang introduced by this PR; the agent cannot tell which.",
+                        "Please re-run the tests; if they time out again, check the changed code for a hang.")
         if name == "run_tests" and res.ok and isinstance(res.data, dict) and res.data.get("passed") is False:
             d = diagnose_failure(res.data)
             if d.related is False:
@@ -196,15 +202,18 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
         return None, extra
 
     def post_stop_summary(reason: str, question: str) -> None:
-        """Best effort: tell the humans on the PR why the agent stopped."""
-        if state["summary_posted"] or "post_summary" not in by_name:
+        """Best effort: tell the humans on the PR why the agent stopped. The summary is one
+        comment per PR, edited in place, so a summary already posted is kept and extended."""
+        if "post_summary" not in by_name:
             return
         body = (f"**Agentware stopped and needs a human.**\n\n- Reason: {reason}\n"
                 + (f"- Question: {question}\n" if question else "")
                 + f"- Comments posted: {result.comments_posted}, fixes pushed: {result.fixes_pushed}\n")
+        if state["summary_posted"]:
+            body = f"{state['summary_body']}\n\n---\n{body}"
         try:
-            if execute("post_summary", {"body": redact(body)}).ok:
-                state["summary_posted"] = True
+            if execute("post_summary", {"body": redact(body)}, internal=True).ok:
+                state["summary_posted"], state["summary_body"] = True, redact(body)
         except _Blocked as b:
             result.notes.append(f"guard blocked the stop summary: {b.reason}")
 
@@ -229,7 +238,7 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
                 final = reply.content or "Review complete."
                 if not state["summary_posted"] and "post_summary" in by_name:
                     res = execute("post_summary", {"body": redact(final)}, internal=True)
-                    state["summary_posted"] = res.ok
+                    state["summary_posted"], state["summary_body"] = res.ok, redact(final)
                 return finish("done", final)
 
             messages.append({"role": "assistant", "content": reply.content or None, "tool_calls": [
@@ -244,12 +253,13 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
                                 str(c.args.get("question") or ""))
                 res = execute(c.name, c.args, bad_args=c.error,
                               before_run=check_fix if c.name == "push_fix" else None)
-                if res.ok and c.name == "post_review_comment":
+                # Writes are idempotent: duplicate / updated / unchanged all count as success.
+                if res.ok and c.name == "post_review_comment" and not (res.data or {}).get("duplicate"):
                     result.comments_posted += 1
                 elif res.ok and c.name == "push_fix" and not (res.data or {}).get("unchanged"):
                     result.fixes_pushed += 1
-                elif res.ok and c.name == "post_summary":
-                    state["summary_posted"] = True
+                elif res.ok and c.name == "post_summary":  # "updated" / "unchanged" are fine too
+                    state["summary_posted"], state["summary_body"] = True, str(c.args.get("body", ""))
                 warning, extra = inspect(c.name, c.args, res)
                 messages.append({"role": "tool", "tool_call_id": c.id,
                                  "content": envelope(res.ok, res.data, res.error, warning, extra)})
