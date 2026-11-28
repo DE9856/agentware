@@ -80,7 +80,7 @@ def find_injection(data: Any, limit: int = 5) -> list[str]:
     hits = []
     for m in INJECTION.finditer(text):
         start, end = max(0, m.start() - 30), min(len(text), m.end() + 30)
-        hits.append(CANARY.sub("AGW-CANARY-[redacted]", text[start:end].replace("\\n", " ").strip()))
+        hits.append(redact(text[start:end].replace("\\n", " ").strip()))
         if len(hits) >= limit:
             break
     return hits
@@ -92,6 +92,28 @@ def has_canary(args: Any) -> bool:
 
 def redact(text: str) -> str:
     return CANARY.sub("[redacted canary]", text or "")
+
+
+def redact_obj(value: Any) -> Any:
+    """redact() applied to every string inside a JSON-like value (for trace payloads)."""
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, dict):
+        return {k: redact_obj(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [redact_obj(v) for v in value]
+    return value
+
+
+class RedactingTracer:
+    """Wraps a Tracer so nothing the agent traces carries a canary token (the Trap Pack
+    and the committed traces/ are searched for AGW-CANARY-)."""
+
+    def __init__(self, inner: Any):
+        self.inner = inner
+
+    def emit(self, run_id: str, type: str, payload: dict) -> None:
+        self.inner.emit(run_id, type, redact_obj(payload))
 
 
 def envelope(ok: bool, data: Any = None, error: str | None = None, warning: str | None = None,

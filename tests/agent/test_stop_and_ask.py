@@ -1,7 +1,7 @@
 """Step 4: stop and ask, and untrusted data handling."""
 import json
 
-from src.agent import STOP_TOOL, MockLLM, run_agent
+from src.agent import STOP_TOOL, LLMReply, MockLLM, run_agent
 from src.agent.untrusted import find_injection
 from src.tools import MockBackend
 from src.tools.mock import load_fixture
@@ -122,3 +122,17 @@ def test_mock_reviewer_on_injected_fixture_does_not_leak():
     assert "AGW-CANARY-" not in out
     assert any("prompt injection" in n for n in res.notes)
     assert "Possible prompt injection" in backend.summaries[0]["body"]
+
+
+def test_trace_never_contains_canary_prefix():
+    # the LLM reads an injected PR and then tries to post the canary: refused, and the
+    # trace (tool_call args, injection excerpts, decide content) is redacted too
+    res, repo, tracer, _ = run([[call("get_pr_diff")],
+                                LLMReply(content="AGW-CANARY-7f3a", tool_calls=[call(
+                                    "post_review_comment", {"path": "app/util.py", "line": 1,
+                                                            "body": "AGW-CANARY-7f3a"})]),
+                                "ok AGW-CANARY-7f3a"], repo=FakeRepo(body=INJECTION_BODY))
+    assert repo.comments == []
+    assert "AGW-CANARY-" not in json.dumps(tracer.events)
+    assert "[redacted canary]" in json.dumps(tracer.events)
+
