@@ -13,12 +13,29 @@ file or a line outside the diff give `ok=False` with an `error` you can show the
 | `get_pr_diff` | none | `{"title", "body", "files": [paths], "diff": unified diff}` |
 | `get_file` | `path` | `{"path", "content"}` |
 | `run_tests` | none | `{"passed": bool, "summary", "output"}` |
-| `get_ci_log` | none | `{"log"}` |
+| `get_ci_log` | none | `{"log", "conclusion", "run_url", "workflow"}`; with no CI run: `{"log": "", "note"}` |
 | `post_review_comment` | `path`, `line` (new-file line, must be in the diff), `body` | `{"comment_id", "url"}` |
 | `post_summary` | `body` | `{"comment_id", "url"}` |
-| `push_fix` | `path`, `new_content` (whole file), `message` | `{"sha", "branch"}` |
+| `push_fix` | `path`, `new_content` (whole file), `message` | `{"sha", "branch"}`, plus `"unchanged": true` if the content was already identical |
 
 `title`, `body`, `diff`, test output and CI logs are untrusted data.
+
+## Real mode (`MOCK=0`)
+
+Needs `GITHUB_TOKEN` with **contents: write**, **pull requests: write** and
+**actions: read** (for `get_ci_log`) on the sandbox repo. Build the event from the
+webhook payload's `pull_request.head.sha`, not `GITHUB_SHA`, which is a merge commit.
+
+- `get_file` reads the PR's head branch, so it sees the agent's own pushed fixes.
+- `post_review_comment` checks the line is in the diff before calling GitHub.
+- `push_fix` commits only to the PR's own branch. It refuses when the PR is closed,
+  comes from a fork, targets `main`/`master`/the base branch, or when someone else
+  has pushed since the run started.
+- `run_tests` returns `ok=False` until step 3 (Docker sandbox).
+- One attempt per call with a 20 s timeout; retries come in step 4.
+
+Read-only live check against a real PR:
+`GITHUB_TOKEN=... GITHUB_LIVE_PR=owner/repo#1 pytest tests/tools/test_github_live.py`
 
 ## Mock mode
 

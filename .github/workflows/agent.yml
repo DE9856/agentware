@@ -19,6 +19,7 @@ on:
 permissions:
   contents: write          # push_fix commits to the PR branch
   pull-requests: write     # review comments and summary
+  actions: read            # get_ci_log reads CI job logs
 
 concurrency:
   group: agent-${{ github.event.pull_request.number || github.run_id }}

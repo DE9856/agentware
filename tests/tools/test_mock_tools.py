@@ -51,10 +51,17 @@ def test_mock_env_var_selects_mock(monkeypatch):
     assert len(build_tools(mock_event())) == 7
 
 
-def test_real_mode_not_built_yet(monkeypatch):
+def test_real_mode_needs_a_token(monkeypatch):
     monkeypatch.setenv("MOCK", "0")
-    with pytest.raises(NotImplementedError):
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    with pytest.raises(ValueError, match="GITHUB_TOKEN"):
         build_tools(PREvent("o/r", 1, "h", "main", "abc"))
+
+
+def test_real_mode_builds_github_tools(monkeypatch):
+    monkeypatch.setenv("MOCK", "0")
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    assert [t.name for t in build_tools(PREvent("o/r", 1, "h", "main", "abc"))] == TOOL_NAMES
 
 
 # ---- fixtures ----
