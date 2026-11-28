@@ -443,3 +443,29 @@ def test_cli_argument_errors(argv, capsys):
     with pytest.raises(SystemExit) as exc:
         main(argv)
     assert exc.value.code == 2
+
+
+def test_replay_result_in_a_later_poll_inherits_origin(tmp_path):
+    trace = tmp_path / "run-9.jsonl"
+    trace.write_text(jsonl([
+        ev(0, name="get_file", args={}, internal=True),
+        ev(1, type="tool_result", name="get_file", ok=True),
+    ]), encoding="utf-8")
+    clock = FakeClock()
+    store = ReplayStore(load_trace(trace), trace.name, speed=1.0, clock=clock)
+    server = make_server(port=0, replay=store)
+    t = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    t.start()
+    try:
+        _, _, data = request(server, "GET", "/api/events?run=run-9&offset=0")
+        assert data["offset"] == 1 and "origin-agent" in data["html"]
+        clock.t += 1.0
+        _, _, data = request(server, "GET", "/api/events?run=run-9&offset=1")
+        assert data["offset"] == 2 and "origin-agent" in data["html"] and "origin-llm" not in data["html"]
+        # Another viewer joining at offset 1 (cache miss) gets the same answer.
+        server.origins = server_mod.OriginCache()
+        _, _, again = request(server, "GET", "/api/events?run=run-9&offset=1")
+        assert again["html"] == data["html"]
+    finally:
+        server.shutdown()
+        server.server_close()
