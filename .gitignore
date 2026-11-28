@@ -1,0 +1,23 @@
+# Secrets: a committed secret disqualifies the team
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Traces: ignore run output, keep the demo traces we submit
+traces/*.jsonl
+!traces/demo-*.jsonl
+
+# Kill-switch flag files and local junk
+*.kill
+.DS_Store
+.idea/
+.vscode/

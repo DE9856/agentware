@@ -1,0 +1,28 @@
+# Who gets auto-requested for review. The last matching rule wins.
+# A = Aravindh, B = Deepesh, C = Balaji, D = Hakeem (see docs/PLAN.md)
+
+# Default: D owns root docs, docs/, traces/ and anything not listed below
+*                       @A-B-h-akeem
+
+# A: agent brain (feat/agent)
+/src/agent/             @aravindh0826
+/tests/agent/           @aravindh0826
+
+# B: GitHub and tools (feat/tools)
+/src/tools/             @DE9856
+/tests/tools/           @DE9856
+/.github/               @DE9856
+
+# C: safety (feat/safety)
+/src/safety/            @Balaji-india
+/src/dashboard/         @Balaji-india
+/tests/safety/          @Balaji-india
+
+# D: wiring, tests, docs, demo (feat/ship)
+/src/main.py            @A-B-h-akeem
+/tests/trap-pack/       @A-B-h-akeem
+/sandbox-repo/          @A-B-h-akeem
+
+# Shared and read-only: a change must be seen by the whole team
+/src/contracts.py       @aravindh0826 @DE9856 @Balaji-india @A-B-h-akeem
+/CLAUDE.md              @aravindh0826 @DE9856 @Balaji-india @A-B-h-akeem

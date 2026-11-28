@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+    branches: [master, "feat/**", "fix/**", "contract/**"]
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests (MOCK=1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      MOCK: "1"            # CI never uses real keys
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Byte-compile everything
+        run: python -m compileall -q src tests
+      - name: Run tests
+        run: python -m pytest
+
+  secret-scan:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0     # scan the whole history, not just the tip
+      - name: Install gitleaks
+        run: |
+          curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz \
+            | tar -xz gitleaks
+      - name: Scan
+        run: ./gitleaks git . --redact --verbose --exit-code 1
+
+  ownership:
+    name: Folder ownership + read-only contract
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check changed files against the owner's folders
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          files=$(git diff --name-only "origin/${BASE_REF}...HEAD")
+          echo "Changed files:"; echo "$files" | sed 's/^/  /'
+
+          case "$HEAD_REF" in
+            feat/agent)  allow='^(src/agent/|tests/agent/)' ;;
+            feat/tools)  allow='^(src/tools/|\.github/workflows/|tests/tools/)' ;;
+            feat/safety) allow='^(src/safety/|src/dashboard/|tests/safety/)' ;;
+            feat/ship)   allow='^(src/main\.py$|tests/trap-pack/|sandbox-repo/|traces/|docs/|[^/]+$)' ;;
+            *)           allow='' ;;   # fix/*, contract/*: no folder limit
+          esac
+
+          fail=0
+          if [[ "$HEAD_REF" == feat/* ]]; then
+            for shared in src/contracts.py CLAUDE.md; do
+              if echo "$files" | grep -qx "$shared"; then
+                echo "::error file=$shared::$shared is read-only on feature branches. Change it in a small contract/* PR to master."
+                fail=1
+              fi
+            done
+          fi
+          if [[ -n "$allow" ]]; then
+            while IFS= read -r f; do
+              [[ -z "$f" || "$f" == src/contracts.py || "$f" == CLAUDE.md ]] && continue
+              if ! [[ "$f" =~ $allow ]]; then
+                echo "::error file=$f::$f is outside the folders $HEAD_REF owns (see docs/PLAN.md)."
+                fail=1
+              fi
+            done <<< "$files"
+          fi
+          exit $fail
