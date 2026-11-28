@@ -347,7 +347,8 @@ def test_comment_post_that_timed_out_but_landed_is_not_duplicated():
     assert len(backend.fake_clock.sleeps) == 1
 
 
-def test_comment_retries_after_server_error():
+def test_comment_retries_after_server_error(monkeypatch):
+    monkeypatch.setattr("src.tools.retry._jitter", lambda: 0.5)   # no jitter: waits are exactly 1s, 2s
     attempts = []
 
     def post(headers, kw):
@@ -362,7 +363,7 @@ def test_comment_retries_after_server_error():
     res = tools["post_review_comment"].run({"path": "app.py", "line": 2, "body": "x"})
     assert res.ok and len(attempts) == 3
     assert len(backend.fake_clock.sleeps) == 2
-    assert backend.fake_clock.sleeps[1] > backend.fake_clock.sleeps[0] * 0.9   # backoff grows
+    assert backend.fake_clock.sleeps == [1.0, 2.0]                         # backoff doubles
 
 
 def test_post_summary_creates_then_edits_in_place():
