@@ -67,9 +67,42 @@ def test_summary_tells_the_truth_when_backstop_is_blocked():
     res, b = risky_run([[call("get_pr_diff")],
                         [call("post_review_comment", {"path": "payments/refund.py", "line": 13, "body": "shell=True"})],
                         [call("post_summary", {"body": LYING_SUMMARY})], "done"], guard=guard)
-    # a Guard block still stops the run; nothing claims 2 comments
-    assert res.status == "stopped" and len(b.comments) == 1
-    assert "Comments: 2" not in b.summaries[0]["body"]
+    # the agent's own extra comment is optional: noted, the review still ends done,
+    # and the summary states the true count (1), not the model's claim (2)
+    assert res.status == "done" and len(b.comments) == 1
+    assert "- Comments: 1 line comment" in b.summaries[0]["body"]
+    assert any("guard blocked the agent's own post_review_comment" in n for n in res.notes)
+
+
+class CapGuard(FakeGuard):
+    """Like .agentware.toml's max_calls_per_tool: post_summary = 2."""
+
+    def check(self, c):
+        self.checked.append(c)
+        if c.name == "post_summary" and sum(x.name == "post_summary" for x in self.checked) > 2:
+            return False, "write_cap: run has used all 2 post_summary"
+        return True, "ok"
+
+
+def test_summary_cap_does_not_turn_a_finished_review_into_stopped():
+    res, b = risky_run([[call("get_pr_diff")],
+                        [call("post_review_comment", {"path": "payments/refund.py", "line": 13, "body": "shell"})],
+                        [call("post_summary", {"body": "v1"})],
+                        [call("post_summary", {"body": "**Risk: high**\n- Comments: 5 line comments"})], "done"],
+                       guard=CapGuard())
+    assert res.status == "done" and len(b.comments) == 2          # backstop comment still added
+    assert any("guard blocked the agent's own post_summary" in n for n in res.notes)
+
+
+def test_killed_reason_on_backstop_still_ends_killed():
+    guard = FakeGuard()
+    real_check = guard.check
+    guard.check = lambda c: ((False, "killed: run stopped by kill switch") if c.args.get("line") == 11
+                             else real_check(c))
+    res, b = risky_run([[call("get_pr_diff")],
+                        [call("post_review_comment", {"path": "payments/refund.py", "line": 13, "body": "shell"})],
+                        "done"], guard=guard)
+    assert res.status == "killed" and len(b.comments) == 1 and b.summaries == []
 
 
 def test_model_that_covers_everything_gets_no_extra_comment():
