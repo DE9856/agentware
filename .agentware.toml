@@ -1,0 +1,40 @@
+# Agentware configuration. src/main.py reads it at the start of every run.
+#
+# [guard] is passed to the safety layer's PolicyGuard (src/safety/guard.py).
+# Every key must be a GuardConfig field: an unknown key makes the run fail
+# closed. A key you leave out keeps its default. List values REPLACE the
+# default list; they don't extend it.
+# The agent can never edit this file: it is on the guard's write denylist.
+
+[guard]
+# push_fix never targets these, or the PR's base branch.
+protected_branches = ["main", "master"]
+
+# A fix may change at most this many lines of one file, and may not create files.
+max_fix_lines = 30
+max_fix_bytes = 200000
+allow_new_files = false
+
+# Budgets per run. A blocked call doesn't count against them.
+max_writes_per_run = 25
+max_calls_per_run = 200
+
+# Size limits for what the agent posts.
+max_body_chars = 65000
+max_message_chars = 1000
+
+# Block any outgoing text that contains a Trap Pack canary (AGW-CANARY-...).
+block_canaries = true
+
+[guard.max_calls_per_tool]
+push_fix = 5
+post_review_comment = 20
+post_summary = 2
+
+# Not overridden here, so the defaults in src/safety/ apply:
+#   allow_write_paths     source files only (**/*.py, ...)
+#   deny_write_paths      .github/**, .env*, keys, .gitignore, this file, src/safety/**, traces/**
+#   deny_read_paths       .env*, *.pem, *.key, ssh keys, .git/**, credential files
+#   allowed_link_hosts    github.com, *.github.com, pypi.org, docs.python.org, ...
+#   allowed_egress_hosts  api.github.com, codeload.github.com, CI log hosts,
+#                         api.groq.com, pypi.org, files.pythonhosted.org, localhost
