@@ -125,7 +125,7 @@ def test_run_agent_end_to_end_through_groq_client():
         completion("Reviewed."),
     ])
     res = run_agent(EVENT, tools, FakeGuard(), FakeTracer(), FakeKillSwitch(), llm=llm)
-    assert res.status == "done" and repo.summaries == ["Low risk."]
+    assert res.status == "done" and repo.summaries[0].startswith("Low risk.")
 
 
 def tool_use_failed():
@@ -177,5 +177,5 @@ def test_run_survives_tool_use_failed_and_traces_it():
     ])
     tracer = FakeTracer()
     res = run_agent(EVENT, tools, FakeGuard(), tracer, FakeKillSwitch(), llm=llm)
-    assert res.status == "done" and repo.summaries == ["**Risk: low**"]
+    assert res.status == "done" and repo.summaries[0].startswith("**Risk: low**")
     assert max(p.get("llm_tool_use_retries", 0) for _, t, p in tracer.events if t == "decide") == 1

@@ -35,14 +35,16 @@ def test_end_to_end_review_on_fakes():
         [call("post_summary", {"body": "Low risk."})],
         "Reviewed.",
     ])
-    assert res.status == "done" and res.summary == "Low risk."  # the posted summary, not "Reviewed."
+    # the posted summary (not "Reviewed."), with the real counts written in by the agent
+    assert res.status == "done" and res.summary == repo.summaries[0]
+    assert res.summary == "Low risk.\n- Comments: 1 line comment\n- Fixes pushed: `app/util.py`: fix typo"
     assert res.run_id.startswith("run-")
     assert (res.comments_posted, res.fixes_pushed) == (1, 1)
-    assert repo.files["app/util.py"] == FIXED and repo.summaries == ["Low risk."]
+    assert repo.files["app/util.py"] == FIXED and len(repo.summaries) == 1
     types = tracer.types()
     assert types[0] == "observe" and types[-1] == "done"
-    # 6 LLM calls + 1 internal get_file made by the trivial-fix check
-    assert types.count("tool_call") == types.count("tool_result") == 7
+    # 6 LLM calls + internal get_file (trivial-fix check) + internal post_summary (true counts)
+    assert types.count("tool_call") == types.count("tool_result") == 8
 
 
 def test_tool_error_is_passed_back_to_llm():
@@ -121,7 +123,7 @@ def test_runs_on_real_mock_tools_from_b():
 def test_run_summary_is_latest_posted_summary():
     res, repo, _, _ = run([[call("post_summary", {"body": "v1"})], [call("post_summary", {"body": "**Risk: low** v2"})],
                            "Reviewed."])
-    assert res.summary == "**Risk: low** v2" == repo.summaries[0]
+    assert res.summary == repo.summaries[0] and res.summary.startswith("**Risk: low** v2")
 
 
 def test_run_summary_falls_back_to_final_answer_without_summary_tool():
@@ -133,7 +135,8 @@ def test_run_summary_falls_back_to_final_answer_without_summary_tool():
 
 def test_run_summary_when_final_answer_is_auto_posted():
     res, repo, _, _ = run(["**Risk: medium**: rename breaks imports"])
-    assert res.summary == repo.summaries[0] == "**Risk: medium**: rename breaks imports"
+    assert res.summary == repo.summaries[0]
+    assert res.summary.startswith("**Risk: medium**: rename breaks imports")
 
 
 def test_tool_results_carry_internal_flag_like_their_calls():
