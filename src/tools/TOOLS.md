@@ -102,7 +102,7 @@ older run. Cancelling the run in the Actions tab stops the agent.
 
 | Env var | Example |
 |---|---|
-| `PR_REPO` | `DE9856/agentware-sandbox` |
+| `PR_REPO` | `A-B-h-akeem/agentware-sandbox` |
 | `PR_NUMBER` | `3` |
 | `PR_HEAD_REF` | `feature/rename-add` |
 | `PR_BASE_REF` | `main` |
