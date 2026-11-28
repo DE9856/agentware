@@ -134,3 +134,12 @@ def test_run_summary_falls_back_to_final_answer_without_summary_tool():
 def test_run_summary_when_final_answer_is_auto_posted():
     res, repo, _, _ = run(["**Risk: medium**: rename breaks imports"])
     assert res.summary == repo.summaries[0] == "**Risk: medium**: rename breaks imports"
+
+
+def test_tool_results_carry_internal_flag_like_their_calls():
+    new = make_fake_tools()[1].files["app/util.py"].replace("recieve", "receive")
+    _, _, tracer, _ = run([[call("push_fix", {"path": "app/util.py", "new_content": new, "message": "typo"})], "ok"])
+    pairs = [(p["name"], p["internal"]) for _, t, p in tracer.events if t == "tool_result"]
+    assert ("get_file", True) in pairs and ("push_fix", False) in pairs
+    calls = [(p["name"], p["internal"]) for _, t, p in tracer.events if t == "tool_call"]
+    assert sorted(calls) == sorted(pairs)  # every result matches its call's flag (nesting changes order)

@@ -132,7 +132,8 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
                 res = ToolResult(ok=False, error=(
                     f"{name} refused by agent policy: it links to {', '.join(bad)}. Only links to github.com, "
                     "docs.python.org and peps.python.org may be posted. Remove the link and refer to docs by name instead."))
-                tracer.emit(run_id, "tool_result", {"name": name, "ok": False, "error": res.error})
+                tracer.emit(run_id, "tool_result", {"name": name, "ok": False, "error": res.error,
+                                                    "internal": internal})
                 return res
         allowed, reason = guard.check(ToolCall(run_id=run_id, name=name, args=args))
         if not allowed:
@@ -156,7 +157,9 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
             res = ToolResult(ok=False, error=f"unknown tool '{name}'")
         else:
             res = tool.run(args)
-        tracer.emit(run_id, "tool_result", {"name": name, "ok": res.ok, "error": res.error})
+        # "internal" on the result too, so the dashboard labels agent-made calls on both rows
+        tracer.emit(run_id, "tool_result", {"name": name, "ok": res.ok, "error": res.error,
+                                            "internal": internal})
         return res
 
     def check_fix(args: dict) -> ToolResult | None:
