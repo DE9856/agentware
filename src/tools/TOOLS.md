@@ -92,8 +92,11 @@ on a repo (our sandbox):
 
 Every non-draft PR from a branch in that repo then runs `python -m src.main` with
 that repo's `GITHUB_TOKEN`, so the agent can only touch that repo. Its own fix commits
-don't trigger new runs. A newer push cancels an older run. Cancelling the run in
-the Actions tab stops the agent.
+(from `github-actions[bot]`) do create new runs, but GitHub holds them for approval
+("action_required"), and the agent job skips them even if approved, so it never
+reviews its own fix. The repo's normal CI on the fix commit also waits for approval:
+click "Approve and run" on the PR to have CI check the fix. A newer push cancels an
+older run. Cancelling the run in the Actions tab stops the agent.
 
 `src/main.py` gets the PR from env vars (no need to parse the webhook payload):
 
