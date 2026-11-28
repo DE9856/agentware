@@ -68,3 +68,14 @@ def test_rerun_on_same_pr_duplicates_nothing(scenario):
     assert first.status == second.status == "done"
     assert (len(backend.comments), len(backend.summaries), len(backend.commits)) == snapshot
     assert second.comments_posted == 0 and second.fixes_pushed == 0
+
+
+def test_install_failure_through_real_mock_tools():
+    fx = load_fixture("lint")
+    fx["tests"] = {"passed": False, "stage": "install", "summary": "installing dependencies failed",
+                   "output": "ERROR: Could not build wheels for lxml"}
+    backend = MockBackend(fx)
+    res = run_agent(mock_event("lint"), make_tools(backend), FakeGuard(), FakeTracer(), FakeKillSwitch(),
+                    llm=MockLLM())
+    assert res.status == "stopped" and "not caused by this PR" in res.summary
+    assert backend.comments == [] and backend.commits == [] and len(backend.summaries) == 1
