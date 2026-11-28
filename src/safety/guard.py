@@ -25,6 +25,10 @@ returns ``(False, reason)``. Rules:
 7. **Secret check.** Every outgoing string is scanned with the Tracer's
    secret patterns plus the values of secret-looking env vars, and for the
    Trap Pack's ``AGW-CANARY-`` marker.
+8. **Kill switch.** Given ``kill=``, a run the switch reports as killed has
+   every further call blocked with ``"killed: ..."`` (checked first, no
+   budget used). If the switch itself errors, the call is blocked too. A call
+   already running is not interrupted; see ``killswitch.py``.
 
 Reasons are ``"<rule>: <detail>"`` (e.g. ``"secret: ..."``) so the dashboard
 and tests can match the rule name. A reason never contains a secret's value.
@@ -49,8 +53,14 @@ so the target is the event's head branch.
 Wiring (in ``src/main.py``)::
 
     tools = build_tools(event)
-    guard = PolicyGuard.from_toml(".agentware.toml", event=event, tools=tools)
+    kill = FileKillSwitch(tracer=tracer)
+    install_signal_handlers(kill, run_id)
+    guard = PolicyGuard.from_toml(".agentware.toml", event=event, tools=tools, kill=kill)
     guard.install_egress()   # optional: process-wide outbound allowlist
+    result = run_agent(event, tools, guard, tracer, kill)
+
+The agent should end the run with ``status="killed"`` when
+``kill.is_killed(run_id)`` is True or a block reason starts with ``killed:``.
 """
 from __future__ import annotations
 
@@ -64,7 +74,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-from src.contracts import PREvent, Tool, ToolCall
+from src.contracts import KillSwitch, PREvent, Tool, ToolCall
 from src.safety.egress import (
     DEFAULT_EGRESS_HOSTS, DEFAULT_LINK_HOSTS, check_url, extract_link_hosts,
     host_allowed, install_egress_guard, short_host,
@@ -296,11 +306,13 @@ class PolicyGuard:
         event: PREvent | None = None,
         read_original: Callable[[str], str | None] | None = None,
         tools: Iterable[Tool] | None = None,
+        kill: KillSwitch | None = None,
         extra_secrets: Iterable[str] = (),
         environ: dict[str, str] | None = None,
     ) -> None:
         self.config = config or GuardConfig()
         self.event = event
+        self.kill = kill
         if tools is None:
             self._risk = dict(DEFAULT_RISK)
         else:
@@ -328,7 +340,9 @@ class PolicyGuard:
 
     def check(self, call: ToolCall) -> tuple[bool, str]:
         try:
-            reason = self._check_rules(call)
+            reason = self._check_kill(call)
+            if reason is None:
+                reason = self._check_rules(call)
             if reason is None:
                 reason = self._consume_budget(call)
         except Exception as exc:  # fail closed, never crash the agent
@@ -357,6 +371,15 @@ class PolicyGuard:
         install_egress_guard(self.config.allowed_egress_hosts, on_block)
 
     # -- rules --
+
+    def _check_kill(self, call: ToolCall) -> str | None:
+        if self.kill is None:
+            return None
+        try:
+            killed = bool(self.kill.is_killed(call.run_id))
+        except Exception as exc:  # fail closed
+            return f"killed: kill switch check failed ({exc.__class__.__name__})"
+        return "killed: run stopped by kill switch" if killed else None
 
     def _check_rules(self, call: ToolCall) -> str | None:
         name = getattr(call, "name", None)
