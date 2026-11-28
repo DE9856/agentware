@@ -93,7 +93,7 @@ If the team is in India, CP3 lands at 03:30 IST. You can move it to Nov 30 morni
 
 1. Build a Tracer that writes JSONL to `traces/<run_id>.jsonl` and redacts secrets. **(CP1)**
 2. Build a Guard that enforces these rules in code:
-   - no pushes to the default branch (`master` or `master`)
+   - no pushes to the default branch (`main` or `master`)
    - a file path allowlist
    - a maximum number of lines per fix
    - a cap on write tools per run

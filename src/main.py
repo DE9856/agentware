@@ -412,12 +412,16 @@ def run(
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    return build_parser().parse_args(argv)
+
+
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m src.main", description="Run the Agentware PR agent once.")
     p.add_argument("--mock", action="store_true", help="use fixtures, no keys (same as MOCK=1)")
     p.add_argument("--fixture", help="mock scenario name (risky, lint, broken_build) or JSON path")
     p.add_argument("--event", help="path to a pull_request webhook payload (default: GITHUB_EVENT_PATH)")
     p.add_argument("--trace-dir", help=f"where traces go (default: AGENTWARE_TRACE_DIR or {DEFAULT_TRACE_DIR})")
-    return p.parse_args(argv)
+    return p
 
 
 def main(argv: list[str] | None = None) -> int:
