@@ -1,0 +1,24 @@
+# Copy this into the SANDBOX repo as .github/workflows/agentware.yml
+# Then, in the sandbox repo: Settings > Secrets and variables > Actions >
+# New repository secret: GROQ_API_KEY.
+#
+# Every PR opened in the sandbox repo (not from a fork, not a draft) then runs the
+# agent on that PR, using the sandbox repo's own token: it can only touch that repo.
+name: Agentware PR agent
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: write          # push_fix commits to the PR's branch
+  pull-requests: write     # review comments and the summary
+  actions: read            # get_ci_log reads CI job logs
+
+jobs:
+  agentware:
+    uses: DE9856/agentware/.github/workflows/agent.yml@master
+    with:
+      agent_ref: master
+    secrets:
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}

@@ -120,6 +120,24 @@ def test_get_file_missing():
     assert not res.ok and "not found" in res.error
 
 
+def test_mock_run_tests_has_the_same_fields_as_the_real_sandbox():
+    tools, _ = tools_for("broken_build")
+    data = tools["run_tests"].run({}).data
+    assert set(data) == {"passed", "summary", "output", "exit_code", "stage", "commit"}
+    assert data["stage"] == "test" and data["exit_code"] == 1
+    assert tools_for("lint")[0]["run_tests"].run({}).data["exit_code"] == 0
+
+
+def test_fixture_can_simulate_an_install_failure():
+    fx = load_fixture("lint")
+    fx["tests"] = {"passed": False, "stage": "install", "exit_code": 1,
+                   "summary": "installing dependencies failed (only pre-built wheels are allowed)",
+                   "output": "ERROR: Could not find a version that satisfies the requirement leftpad==9"}
+    tools = {t.name: t for t in make_tools(MockBackend(fx))}
+    data = tools["run_tests"].run({}).data
+    assert data["passed"] is False and data["stage"] == "install"
+
+
 def test_broken_build_tests_fail_and_log_explains():
     tools, _ = tools_for("broken_build")
     tests = tools["run_tests"].run({}).data
@@ -150,6 +168,22 @@ def test_post_summary_recorded():
     tools, backend = tools_for("risky")
     assert tools["post_summary"].run({"body": "High risk"}).ok
     assert backend.summaries[0]["body"] == "High risk"
+
+
+def test_mock_writes_are_idempotent_like_github():
+    tools, backend = tools_for("lint")
+    args = {"path": "utils/strings.py", "line": 1, "body": "unused import"}
+    first, again = tools["post_review_comment"].run(args), tools["post_review_comment"].run(args)
+    assert again.data == {**first.data, "duplicate": True} and len(backend.comments) == 1
+
+    assert "updated" not in tools["post_summary"].run({"body": "v1"}).data
+    assert tools["post_summary"].run({"body": "v1"}).data["unchanged"] is True
+    assert tools["post_summary"].run({"body": "v2"}).data["updated"] is True
+    assert [s["body"] for s in backend.summaries] == ["v2"]
+
+    content = tools["get_file"].run({"path": "utils/strings.py"}).data["content"]
+    res = tools["push_fix"].run({"path": "utils/strings.py", "new_content": content, "message": "m"})
+    assert res.data["unchanged"] is True and backend.commits == []
 
 
 def test_push_fix_updates_file_and_records_commit():
