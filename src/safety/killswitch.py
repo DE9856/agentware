@@ -27,6 +27,10 @@ Triggers:
   ``killed`` cleanly. A second signal means the run is stuck, for example
   inside a long ``run_tests``. The handler then exits with code 130, after
   the kill line is already on disk. Ctrl+C in a terminal works the same way.
+  A signal kill is **process-wide** (one process = one run): afterwards
+  ``is_killed`` is True for *any* run_id, so the Guard blocks every call even
+  if the agent ended up using a different run_id than ``src/main.py``.
+  Flag files stay per-run (``ALL.kill`` still kills every run).
 
 Guarantees:
 
@@ -36,7 +40,9 @@ Guarantees:
   found"), the run counts as killed.
 - **One ``kill`` event per run** on the tracer, with payload
   ``{source: file|all|error|signal, by, reason[, signal]}``. The reason is
-  redacted and cut to 200 chars.
+  redacted and cut to 200 chars. A signal kill writes exactly one event, under
+  the run_id given to ``install_signal_handlers``; other run_ids it kills get
+  none.
 - **Safe flag names.** run_ids are sanitised with the Tracer's
   ``safe_run_id``, so ``../x`` can't escape ``kill_dir``.
 
@@ -50,7 +56,11 @@ Wiring (in ``src/main.py``)::
     kill = FileKillSwitch(tracer=tracer)
     install_signal_handlers(kill, run_id)   # right after creating the switch
     guard = PolicyGuard.from_toml(".agentware.toml", event=event, tools=tools, kill=kill)
-    result = run_agent(event, tools, guard, tracer, kill)
+    result = run_agent(event, tools, guard, tracer, kill, run_id=run_id)
+
+Pass ``run_id=run_id``: without it the agent makes up its own id. The signal
+kill still stops it (process-wide), but its trace file and the dashboard's
+kill flag would no longer share a name.
 """
 from __future__ import annotations
 
@@ -110,13 +120,24 @@ class FileKillSwitch:
         self._killed: dict[str, dict[str, str]] = {}
         self._emitted: set[str] = set()
         self._pending: dict[str, dict[str, str]] = {}
+        # Set once by the first signal: from then on every run_id is killed.
+        self._signal_kill: dict[str, str] | None = None
 
     # -- KillSwitch protocol --
 
     def is_killed(self, run_id: str) -> bool:
         key = str(run_id)
         if key in self._killed:
-            self._flush_pending(key)
+            self._flush_pending()
+            return True
+        sig = self._signal_kill
+        if sig is not None:
+            # Process-wide signal kill. Its one event is already written under
+            # the installed run_id, so this run_id is latched silently.
+            with self._lock:
+                self._killed.setdefault(key, dict(sig))
+                self._emitted.add(key)
+            self._flush_pending()
             return True
         info = self._probe(key)
         if info is None:
@@ -168,6 +189,8 @@ class FileKillSwitch:
         key = str(run_id)
         if key in self._killed:
             return dict(self._killed[key])
+        if self._signal_kill is not None:
+            return dict(self._signal_kill)
         return self._probe(key)
 
     def flags(self) -> list[str]:
@@ -218,9 +241,13 @@ class FileKillSwitch:
         except Exception as exc:  # a tracing failure must not stop the kill
             print(f"[killswitch] could not trace kill: {exc.__class__.__name__}", file=sys.stderr)
 
-    def _flush_pending(self, key: str) -> None:
-        payload = self._pending.pop(key, None)
-        if payload is not None:
+    def _flush_pending(self) -> None:
+        """Emit kill events a signal handler couldn't write itself (any run_id)."""
+        while self._pending:
+            try:
+                key, payload = self._pending.popitem()
+            except KeyError:
+                return
             self._emit(key, payload)
 
     def _write_direct(self, key: str, payload: dict[str, str]) -> bool:
@@ -258,6 +285,8 @@ class FileKillSwitch:
             key = str(run_id)
             info = {"source": "signal", "signal": signame, "by": "signal", "reason": signame}
             self._killed.setdefault(key, info)
+            if self._signal_kill is None:
+                self._signal_kill = info
             if key not in self._emitted:
                 self._emitted.add(key)
                 if not self._write_direct(key, info):
@@ -315,7 +344,11 @@ class _SignalHandler:
 
 def install_signal_handlers(kill: FileKillSwitch, run_id: str, *,
                             exit: Callable[[int], Any] = sys.exit) -> bool:
-    """Make SIGINT (and SIGTERM where available) kill ``run_id`` cleanly.
+    """Make SIGINT (and SIGTERM where available) kill this process's run cleanly.
+
+    The kill is process-wide: after the first signal ``kill.is_killed`` is
+    True for every run_id. The one ``kill`` trace event and the best-effort
+    flag file use ``run_id``.
 
     Returns False, without changing anything, when called off the main
     thread, when ``kill`` isn't a ``FileKillSwitch``, or when SIGINT can't be

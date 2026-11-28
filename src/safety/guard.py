@@ -57,7 +57,7 @@ Wiring (in ``src/main.py``)::
     install_signal_handlers(kill, run_id)
     guard = PolicyGuard.from_toml(".agentware.toml", event=event, tools=tools, kill=kill)
     guard.install_egress()   # optional: process-wide outbound allowlist
-    result = run_agent(event, tools, guard, tracer, kill)
+    result = run_agent(event, tools, guard, tracer, kill, run_id=run_id)
 
 The agent should end the run with ``status="killed"`` when
 ``kill.is_killed(run_id)`` is True or a block reason starts with ``killed:``.

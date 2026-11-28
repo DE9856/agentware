@@ -5,6 +5,13 @@ Run it next to the agent::
     python -m src.dashboard                      # http://127.0.0.1:8765
     python -m src.dashboard --port 9000 --traces traces --kill-dir .agw-kill
 
+The Kill button writes ``<kill_dir>/<run_id>.kill`` for the run whose trace
+is shown, so ``src/main.py`` must use one run_id for the tracer, the kill
+switch and the agent::
+
+    install_signal_handlers(kill, run_id)
+    result = run_agent(event, tools, guard, tracer, kill, run_id=run_id)
+
 Standard library only. The server binds to ``127.0.0.1`` and nothing else:
 there is no host option. Endpoints:
 

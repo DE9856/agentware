@@ -359,3 +359,61 @@ def test_install_survives_sigterm_registration_failure(ks, restore_signals, monk
         return real(sig, handler)
     monkeypatch.setattr(ks_mod.signal, "signal", fake)
     assert install_signal_handlers(ks, "r1") is True
+
+
+# --- signal kill is process-wide (one process = one run) ----------------------------
+
+def fire(ks, run_id="a", signum=signal.SIGINT):
+    """Install the handlers for ``run_id`` and fire the SIGINT handler directly."""
+    assert install_signal_handlers(ks, run_id) is True
+    signal.getsignal(signal.SIGINT)(signum, None)
+
+
+def test_signal_kills_any_run_id(ks, restore_signals):
+    fire(ks, "a")
+    assert ks.is_killed("a") and ks.is_killed("b") and ks.is_killed("run-made-up-by-agent")
+    assert ks.status("b")["source"] == "signal"
+
+
+def test_guard_blocks_other_run_id_after_signal(ks, restore_signals):
+    g = guard(ks)
+    assert g.check(comment("b"))[0]
+    fire(ks, "a")
+    ok, reason = g.check(comment("b"))
+    assert not ok and reason.startswith("killed:")
+    assert g.usage("b")["writes"] == 1                 # the blocked call used no budget
+
+
+def test_signal_kill_event_only_under_installed_run_id(ks, tracer, restore_signals):
+    fire(ks, "a")
+    for run_id in ("a", "b", "c", "b"):
+        assert ks.is_killed(run_id)
+    guard(ks).check(comment("b"))
+    [ev] = kill_events(tracer, "a")
+    assert ev["payload"]["source"] == "signal"
+    assert kill_events(tracer, "b") == [] and kill_events(tracer, "c") == []
+
+
+def test_pending_signal_event_flushed_once_under_installed_id(tmp_path, restore_signals):
+    tr = ListTracer()
+    k = FileKillSwitch(tmp_path, tracer=tr, environ={})
+    fire(k, "a")
+    assert tr.events == []
+    assert k.is_killed("b") and k.is_killed("b") and k.is_killed("a")
+    assert [(e[0], e[1]) for e in tr.events] == [("a", "kill")]
+
+
+def test_signal_flag_file_is_only_for_installed_run(ks, restore_signals):
+    fire(ks, "a")
+    assert ks.flags() == ["a"]
+    assert not FileKillSwitch(ks.kill_dir, environ={}).is_killed("b")   # other processes
+
+
+def test_file_flags_stay_per_run_without_signal(ks, restore_signals):
+    assert install_signal_handlers(ks, "a") is True     # installed, never fired
+    ks.kill("a")
+    assert ks.is_killed("a") and not ks.is_killed("b")
+    ok, _ = guard(ks).check(comment("b"))
+    assert ok
+    ks.kill(ALL)
+    assert ks.is_killed("b")
