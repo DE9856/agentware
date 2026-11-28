@@ -292,6 +292,15 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
         elif name == "post_summary":
             state["summary_posted"], state["summary_body"] = True, str(args.get("body", ""))
 
+    def soft_internal(name: str, args: dict) -> ToolResult:
+        """An optional end-of-run write by the agent itself. A Guard block is noted, not fatal
+        (a "killed:" block still raises _Killed and ends the run as killed)."""
+        try:
+            return execute(name, args, internal=True)
+        except _Blocked as b:
+            result.notes.append(f"guard blocked the agent's own {name}: {b.reason}")
+            return ToolResult(ok=False, error=b.reason)
+
     def backstop_comments() -> None:
         """Post a comment for every static finding the model left uncovered."""
         if "post_review_comment" not in by_name or not state["diff"]:
@@ -299,7 +308,7 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
         for f in uncovered_findings(static_findings(state["diff"]), state["commented"]):
             args = {"path": f["path"], "line": f["line"], "body": strip_bad_links(redact(finding_comment(f)))}
             tracer.emit(run_id, "decide", {"backstop_comment": {"path": f["path"], "line": f["line"]}})
-            res = execute("post_review_comment", args, internal=True)
+            res = soft_internal("post_review_comment", args)
             record_write("post_review_comment", args, res)
             if res.ok:
                 result.notes.append(f"agent added the comment the model missed at {f['path']}:{f['line']}")
@@ -326,7 +335,13 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
                     body = with_true_counts(strip_bad_links(redact(base)), len(state["commented"]),
                                             state["fixes"])
                     if body != state["summary_body"]:
-                        res = execute("post_summary", {"body": body}, internal=True)
+                        if state["summary_posted"]:
+                            # Only a count correction of a summary already on the PR: optional,
+                            # so a Guard block (e.g. the post_summary cap) must not turn a
+                            # finished review into "stopped".
+                            res = soft_internal("post_summary", {"body": body})
+                        else:
+                            res = execute("post_summary", {"body": body}, internal=True)
                         if res.ok:
                             state["summary_posted"], state["summary_body"] = True, body
                 # The posted PR summary is the useful one; the model's last line is often just
