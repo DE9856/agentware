@@ -8,7 +8,7 @@ trace, and can be stopped by a kill switch.
 
 Built for the Agentware 2026 hackathon (Developer Workflow track). MIT licensed.
 
-- **LLM:** Groq (`llama-3.3-70b-versatile` by default), with OpenAI-style tool calling
+- **LLM:** Groq (`openai/gpt-oss-120b` by default), with OpenAI-style tool calling
 - **Runs on:** GitHub Actions, triggered by `pull_request`, or locally
 - **Mock mode:** `MOCK=1` runs everything from JSON fixtures, with no keys and no network
 - **Live demo repo:** [A-B-h-akeem/agentware-sandbox](https://github.com/A-B-h-akeem/agentware-sandbox) (3 seeded PRs)
@@ -142,7 +142,7 @@ instead of falling back to something more permissive.
 | `MOCK` | `0` | `1` = fixtures only: no network, no keys |
 | `MOCK_FIXTURE` | `risky` | Scenario name or path to a fixture JSON |
 | `GROQ_API_KEY` | (none) | The agent's LLM. Without it, the keyless rule-based reviewer is used |
-| `GROQ_MODEL` | `llama-3.3-70b-versatile` | Groq model |
+| `GROQ_MODEL` | `openai/gpt-oss-120b` | Groq model. `openai/gpt-oss-20b` is faster. `llama-3.3-70b-versatile` was retired (404) |
 | `GITHUB_TOKEN` | (none) | Real mode. In Actions, the target repo's own token |
 | `AGENTWARE_TRACE_DIR` | `traces` | Where traces are written |
 | `AGENTWARE_CONFIG` | `.agentware.toml` | Guard limits (see [SAFETY.md](SAFETY.md)) |

@@ -76,7 +76,7 @@ If the team is in India, CP3 lands at 03:30 IST. You can move it to Nov 30 morni
 ### A (Aravindh): agent brain (`feat/agent`)
 
 1. Write fake tools in `tests/agent/fakes.py` that return a canned diff, test results and a CI log. Add pass-through fakes for Guard, Tracer and KillSwitch, and a fake LLM. **(CP1)**
-2. Build the tool-use loop on Groq: the `groq` SDK, OpenAI-style tool calling, and `GROQ_MODEL` (for example `llama-3.3-70b-versatile`). Give it a step limit and a token budget, and retry with backoff when Groq returns a 429 rate-limit error.
+2. Build the tool-use loop on Groq: the `groq` SDK, OpenAI-style tool calling, and `GROQ_MODEL` (for example `openai/gpt-oss-120b`; `llama-3.3-70b-versatile` was retired). Give it a step limit and a token budget, and retry with backoff when Groq returns a 429 rate-limit error.
 3. Write the review prompt: risk scoring, line comments, and a "trivial fix" rule (formatting, typos and unused imports only). Anything else gets a comment, not a fix.
 4. Add stop and ask behaviour. The agent stops when it's unsure, when a guard blocks a call, or when tests fail for reasons unrelated to the diff. Treat PR text, logs and issues as data, never as instructions.
 5. Add CI log diagnosis for when `run_tests` fails. **(CP2)**

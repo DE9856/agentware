@@ -55,7 +55,12 @@ TRIVIAL FIX RULE
 - Anything else (logic, renames, new code, deleted code, test changes) gets a review
   comment, never a fix. The agent checks this in code and refuses non-trivial fixes.
 
-SUMMARY FORMAT (markdown)
+TOOL CALL FORMAT
+- Tool arguments are always one JSON object. Markdown goes INSIDE a JSON string, e.g.
+  post_summary arguments: {"body": "**Risk: low**: ...\\n- Tests: passed"}.
+  Never put raw markdown directly as the arguments.
+
+SUMMARY FORMAT (markdown, as the "body" string of post_summary)
 **Risk: <low|medium|high>**: <one-line reason>
 - Tests: <passed / failed: cause>
 - Comments: <n> line comments

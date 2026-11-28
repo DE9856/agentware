@@ -269,7 +269,9 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
             reply = llm.chat(messages, specs)
             state["tokens"] += reply.tokens_used
             tracer.emit(run_id, "decide", {"step": step, "content": reply.content, "tokens": state["tokens"],
-                                           "tool_calls": [c.name for c in reply.tool_calls]})
+                                           "tool_calls": [c.name for c in reply.tool_calls],
+                                           "llm_retries": getattr(llm, "retries", 0),
+                                           "llm_tool_use_retries": getattr(llm, "tool_use_retries", 0)})
             if state["tokens"] > token_budget:
                 return stop(f"token budget of {token_budget} exceeded ({state['tokens']} tokens)")
             if not reply.tool_calls:
@@ -278,7 +280,9 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
                     body = strip_bad_links(redact(final))
                     res = execute("post_summary", {"body": body}, internal=True)
                     state["summary_posted"], state["summary_body"] = res.ok, body
-                return finish("done", final)
+                # The posted PR summary is the useful one; the model's last line is often just
+                # "Reviewed.", so fall back to it only when no summary was posted.
+                return finish("done", state["summary_body"] if state["summary_posted"] else final)
 
             messages.append({"role": "assistant", "content": reply.content or None, "tool_calls": [
                 {"id": c.id, "type": "function",

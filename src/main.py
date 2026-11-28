@@ -25,12 +25,13 @@ import os
 import re
 import secrets
 import sys
+import time
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from src.contracts import Guard, KillSwitch, PREvent, RunResult, Tool, ToolCall, Tracer
+from src.contracts import Guard, KillSwitch, PREvent, RunResult, Tool, ToolCall, ToolResult, Tracer
 
 RunAgent = Callable[[PREvent, list, Guard, Tracer, KillSwitch], RunResult]
 
@@ -349,6 +350,33 @@ def install_egress(guard: Guard, tracer: Tracer, run_id: str) -> str:
     return "egress: allowlist installed"
 
 
+class DelayedTool:
+    """Demo only: the same tool, but each call waits `delay` seconds before it runs.
+
+    A real run finishes in a few seconds, which is too fast to press the dashboard's
+    Kill button on camera. Name, schema and risk are unchanged, so the agent and
+    guard see the same tool.
+    """
+
+    def __init__(self, tool: Tool, delay: float, kill: KillSwitch | None = None, run_id: str = "",
+                 sleep: Callable[[float], None] = time.sleep) -> None:
+        self._tool, self.delay, self._sleep = tool, delay, sleep
+        self._kill, self._run_id = kill, run_id
+        self.name, self.description = tool.name, tool.description
+        self.input_schema, self.risk = tool.input_schema, tool.risk
+
+    def run(self, args: dict) -> ToolResult:
+        self._sleep(self.delay)
+        # The agent checked the kill switch before the delay; a Kill pressed during it
+        # must still cancel this call, or the demo shows a write landing after Kill.
+        if self._kill is not None and self._kill.is_killed(self._run_id):
+            return ToolResult(ok=False, error=f"killed: {self.name} cancelled, kill switch fired")
+        return self._tool.run(args)
+
+    def __repr__(self) -> str:
+        return f"<DelayedTool {self.name} +{self.delay}s>"
+
+
 def _accepts_run_id(fn: Callable) -> bool:
     try:
         params = inspect.signature(fn).parameters
@@ -375,8 +403,12 @@ def run(
     kill_dir: str | os.PathLike[str] | None = None,
     egress: bool = False,
     signals: bool = False,
+    step_delay: float = 0.0,
 ) -> RunResult:
     """Wire everything up and run the agent once. Never raises: errors become 'failed'.
+
+    step_delay > 0 (demo only) makes every tool call wait that many seconds first, so a
+    run is slow enough to press Kill on camera. The guard keeps the undelayed tools.
 
     Any part can be passed in (tests do); the rest are resolved as above. Order:
     tracer -> kill switch (+ signal handlers) -> tools -> guard (knows tools + kill) -> agent.
@@ -416,12 +448,16 @@ def run(
             notes.append(note)
         if egress:
             notes.append(install_egress(guard, tracer, run_id))
+        agent_tools = tools
+        if step_delay > 0:
+            agent_tools = [DelayedTool(t, step_delay, kill, run_id) for t in tools]
+            notes.append(f"demo: every tool call delayed {step_delay:g}s")
         tracer.emit(run_id, "observe", {"source": "main", "event": asdict(event), "mock": bool(mock),
                                         "wiring": notes})
         if _accepts_run_id(run_agent):
-            result = run_agent(event, tools, guard, tracer, kill, run_id=run_id)
+            result = run_agent(event, agent_tools, guard, tracer, kill, run_id=run_id)
         else:
-            result = run_agent(event, tools, guard, tracer, kill)
+            result = run_agent(event, agent_tools, guard, tracer, kill)
     except Exception as exc:  # fail closed, but always leave a trace
         reason = f"{type(exc).__name__}: {exc}"
         try:
@@ -444,6 +480,13 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     return build_parser().parse_args(argv)
 
 
+def _delay(value: str) -> float:
+    seconds = float(value)
+    if not 0 <= seconds <= 30:
+        raise argparse.ArgumentTypeError("--step-delay must be between 0 and 30 seconds")
+    return seconds
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m src.main", description="Run the Agentware PR agent once.")
     modes = p.add_mutually_exclusive_group()
@@ -454,10 +497,26 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fixture", help="mock scenario name (risky, lint, broken_build) or JSON path")
     p.add_argument("--event", help="path to a pull_request webhook payload (default: GITHUB_EVENT_PATH)")
     p.add_argument("--trace-dir", help=f"where traces go (default: AGENTWARE_TRACE_DIR or {DEFAULT_TRACE_DIR})")
+    p.add_argument("--step-delay", type=_delay, default=0.0, metavar="SECONDS",
+                   help="demo only: wait this long before every tool call (0-30), "
+                        "so there is time to press Kill on camera")
     return p
 
 
+def _safe_console() -> None:
+    """Never crash printing a summary: Windows consoles (cp1252) can't encode every
+    character an LLM writes (arrows, emoji, curly quotes). Replace those instead."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(errors="replace")
+            except (ValueError, OSError):
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _safe_console()
     args = parse_args(argv)
     load_dotenv()
     if args.mock:
@@ -484,7 +543,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     result = run(event, mock=tools_mock, fixture=args.fixture, trace_dir=trace_dir, egress=not mock,
-                 signals=True)
+                 signals=True, step_delay=args.step_delay)
     print(f"[agentware] {event.repo}#{event.pr_number} run {result.run_id}: {result.status}: {result.summary}")
     for note in result.notes:
         print(f"[agentware]   {note}")
