@@ -2,6 +2,7 @@
 import http.client
 import json
 import re
+import socket
 import threading
 
 import pytest
@@ -277,7 +278,10 @@ def request(server, method, path, body=None, headers=None, host=None):
     if body is not None:
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
         h.setdefault("Content-Type", "application/json")
-    conn.request(method, path, body=data, headers=h)
+    try:
+        conn.request(method, path, body=data, headers=h)
+    except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+        pass  # the server may answer and close before taking the whole body: still read the reply
     r = conn.getresponse()
     raw = r.read()
     conn.close()
@@ -429,6 +433,56 @@ def test_bad_host_header_refused(dash, host):
         status, _, _ = request(dash, method, path, body, host=host)
         assert status == 403
     assert not dash.killswitch.flags()
+
+
+def raw_exchange(server, head, body_parts, pause=0.3):
+    """Send ``head``, then each body part after ``pause``; return (early bytes, full reply)."""
+    s = socket.create_connection((HOST, server.port), timeout=5)
+    try:
+        s.sendall(head)
+        s.settimeout(pause)
+        try:
+            early = s.recv(65536)
+        except socket.timeout:
+            early = b""
+        s.settimeout(5)
+        for part in body_parts:
+            s.sendall(part)
+        reply = early
+        while True:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            reply += chunk
+        return early, reply
+    finally:
+        s.close()
+
+
+def test_error_waits_for_body_and_closes(dash):
+    head = (b"POST /api/kill HTTP/1.1\r\nHost: evil.example\r\n"
+            b"Content-Type: application/json\r\nContent-Length: 100\r\n\r\n")
+    early, reply = raw_exchange(dash, head, [b"x" * 100])
+    assert early == b""                          # no reply until the body was read
+    assert reply.startswith(b"HTTP/1.0 403") and b"\r\nConnection: close\r\n" in reply
+    assert not dash.killswitch.flags()
+
+
+def test_oversized_body_drained_only_up_to_limit(dash):
+    head = (b"POST /api/kill HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n"
+            b"Content-Type: application/json\r\nContent-Length: 1000000\r\n\r\n" % dash.port)
+    early, reply = raw_exchange(dash, head, [b"x" * 4096])
+    assert early == b"" and reply.startswith(b"HTTP/1.0 413")
+
+
+@pytest.mark.parametrize("method, path, body, host", [
+    ("GET", "/api/runs", None, None),
+    ("GET", "/nope", None, None),
+    ("POST", "/api/kill", {"run_id": "r1"}, "evil.example"),
+])
+def test_every_response_says_connection_close(dash, method, path, body, host):
+    _, headers, _ = request(dash, method, path, body, host=host)
+    assert headers["Connection"] == "close"
 
 
 def test_localhost_host_header_allowed(dash):

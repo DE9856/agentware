@@ -30,6 +30,11 @@ Trace data is untrusted (PR text, diffs, CI logs), so:
 - every request must carry a ``Host`` of ``127.0.0.1:<port>`` or
   ``localhost:<port>`` (stops DNS rebinding), and the kill POST must be
   same-origin JSON (stops another web page from posting a kill).
+
+Before any error response the server reads and discards the request body (up
+to ``MAX_BODY`` bytes, per ``Content-Length``), and every response carries
+``Connection: close``. Refusing a POST without reading its body made Windows
+abort the client's send (WinError 10053).
 """
 from __future__ import annotations
 
@@ -172,6 +177,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
     server: DashboardServer
     server_version = "agentware-dashboard"
     sys_version = ""
+    timeout = 5          # a client that announces a body and never sends it can't pin a thread
+    _body_read = False
 
     def log_message(self, format: str, *args: Any) -> None:  # keep the demo terminal clean
         pass
@@ -182,6 +189,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.close_connection = True
         for k, v in SECURITY_HEADERS.items():
             self.send_header(k, v)
         self.end_headers()
@@ -192,7 +201,31 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._send(status, json.dumps(obj).encode("utf-8"), "application/json; charset=utf-8")
 
     def _error(self, status: int, message: str) -> None:
+        self._discard_body()
         self._json(status, {"error": message})
+
+    def _discard_body(self) -> None:
+        """Read and drop an unread request body (at most ``MAX_BODY`` bytes).
+
+        Closing with the body still unread makes Windows abort the client's
+        send, so the client never sees our error response.
+        """
+        if self._body_read:
+            return
+        self._body_read = True
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except (ValueError, AttributeError):
+            return
+        remaining = min(length, MAX_BODY)
+        try:
+            while remaining > 0:
+                chunk = self.rfile.read(remaining)
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except OSError:
+            pass
 
     # -- checks --
 
@@ -271,6 +304,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if length <= 0 or length > MAX_BODY:
             return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE if length > MAX_BODY
                                else HTTPStatus.BAD_REQUEST, "bad body size")
+        self._body_read = True
         try:
             data = json.loads(self.rfile.read(length).decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
