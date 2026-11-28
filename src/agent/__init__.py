@@ -269,7 +269,9 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
             reply = llm.chat(messages, specs)
             state["tokens"] += reply.tokens_used
             tracer.emit(run_id, "decide", {"step": step, "content": reply.content, "tokens": state["tokens"],
-                                           "tool_calls": [c.name for c in reply.tool_calls]})
+                                           "tool_calls": [c.name for c in reply.tool_calls],
+                                           "llm_retries": getattr(llm, "retries", 0),
+                                           "llm_tool_use_retries": getattr(llm, "tool_use_retries", 0)})
             if state["tokens"] > token_budget:
                 return stop(f"token budget of {token_budget} exceeded ({state['tokens']} tokens)")
             if not reply.tool_calls:
