@@ -140,7 +140,7 @@ def test_every_tool_call_is_preceded_by_guard_and_kill_checks(tmp_path):
 
 
 def test_kill_file_stops_the_run(tmp_path):
-    (tmp_path / "STOP.kill").write_text("", encoding="utf-8")
+    (tmp_path / "ALL.kill").write_text("", encoding="utf-8")
     backend, event, parts = mock_parts("lint", tmp_path)
     res = m.run(event, mock=True, trace_dir=tmp_path, run_id="r_kill", **parts)
     assert res.status == "killed"
@@ -252,7 +252,8 @@ def test_main_mock_run_writes_trace(tmp_path, monkeypatch, capsys):
     # Pin A's and C's parts to the fakes so this test doesn't depend on their progress.
     monkeypatch.setattr(m, "resolve_run_agent", lambda: (m.fake_run_agent, "run_agent: fake"))
     monkeypatch.setattr(m, "resolve_guard", lambda ev, *a: (m.FakeGuard(ev), "guard: fake"))
-    monkeypatch.setattr(m, "resolve_kill", lambda d: (m.FakeKillSwitch(d), "kill: fake"))
+    monkeypatch.setattr(m, "resolve_kill", lambda *a: (m.FakeKillSwitch(tmp_path / "kill"), "kill: fake"))
+    monkeypatch.setattr(m, "install_signals", lambda kill, run_id: "signals: off in tests")
     monkeypatch.chdir(tmp_path)  # so a real .env in the repo is never read
     code = m.main(["--mock", "--fixture", "lint", "--trace-dir", str(tmp_path / "tr")])
     out = capsys.readouterr().out
@@ -280,3 +281,50 @@ def test_dotenv_never_overrides(tmp_path):
 
 def test_dotenv_missing_file_is_fine(tmp_path):
     assert m.load_dotenv(tmp_path / "nope", {}) == 0
+
+
+# ---------------------------------------------------------------- kill wiring
+
+
+class AlwaysKilled:
+    def is_killed(self, run_id):
+        return True
+
+
+def test_guard_refuses_every_call_after_a_kill():
+    # Holds for C's PolicyGuard (kill=...) and for the FakeGuard stand-in.
+    from src.contracts import ToolCall
+    from src.tools import build_tools
+
+    ev = mock_event("lint")
+    guard, _ = m.resolve_guard(ev, build_tools(ev, mock=True, fixture="lint"), AlwaysKilled())
+    allowed, reason = guard.check(ToolCall("r_k", "get_pr_diff", {}))
+    assert not allowed and reason.startswith("killed")
+
+
+def test_run_passes_the_kill_switch_to_the_guard(tmp_path):
+    seen = {}
+
+    def agent(event, tools, guard, tracer, kill, *, run_id=None):
+        from src.contracts import ToolCall
+        seen["kill_is_ours"] = kill is our_kill
+        seen["guard"] = guard.check(ToolCall(run_id, "get_pr_diff", {}))
+        return RunResult(run_id=run_id, status="killed", summary="k")
+
+    our_kill = AlwaysKilled()
+    m.run(mock_event("lint"), mock=True, fixture="lint", trace_dir=tmp_path, run_id="r_w",
+          kill=our_kill, run_agent=agent)
+    assert seen["kill_is_ours"] and not seen["guard"][0]
+
+
+def test_fake_kill_switch_uses_agw_kill_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGW_KILL_DIR", str(tmp_path))
+    kill = m.FakeKillSwitch()
+    assert not kill.is_killed("r_a")
+    (tmp_path / "ALL.kill").write_text("", encoding="utf-8")
+    assert kill.is_killed("r_a")
+
+
+def test_install_signals_never_hijacks_without_a_file_kill_switch():
+    # A switch without signal support is left alone (no handler installed).
+    assert m.install_signals(m.FakeKillSwitch(), "r_s").startswith("signals: not handled")

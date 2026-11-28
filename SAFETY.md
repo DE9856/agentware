@@ -99,19 +99,32 @@ on master.*
 
 ## 4. Kill switch
 
-A killed run stops **before its next tool call**. The pending call is cancelled, a `kill`
-event is traced, and the run ends with status `killed` (exit code 0, because a kill is a
-clean stop, not a crash).
+`FileKillSwitch` ([src/safety/killswitch.py](src/safety/killswitch.py)). A killed run stops
+**before its next tool call**. The pending call is cancelled, **one** `kill` event is traced
+(`source`: file, all, signal or error; `by`; redacted `reason`), and the run ends with status
+`killed`. That's exit code 0, because a kill is a clean stop, not a crash. The same switch is
+passed to the guard, so after a kill **every** tool call is refused with a `killed:` reason,
+even if a loop forgets to check.
 
 Ways to trigger it:
-- **Flag file:** create `traces/STOP.kill` (stops every run) or `traces/<run_id>.kill`
-  (stops one run). `*.kill` is gitignored.
-- **Dashboard:** the Kill button.
-- **In Actions:** cancel the workflow run. A newer push to the PR also cancels the older
-  run (concurrency group).
+- **Flag file:** `.agw-kill/ALL.kill` stops every run, and `.agw-kill/<run_id>.kill` stops
+  one. The folder is `AGW_KILL_DIR` if set, and `.agw-kill/` is gitignored. Use the CLI:
+  `python -m src.safety kill <run_id|ALL> --reason "looks wrong"`, then `status` or `clear`.
+- **Dashboard:** the Kill button writes the same flag file.
+- **In Actions:** cancel the workflow run. Cancelling sends SIGINT. `src/main.py` installs
+  signal handlers that latch the kill, so the run ends `killed` at its next check, and the
+  trace summary and upload steps still run: the `kill` event lands in the run's artifacts. A
+  second signal (a stuck `run_tests`) exits with code 130, after the `kill` line is on disk.
+  A newer push to the PR also cancels the older run (concurrency group).
+- **Locally:** Ctrl+C works the same way.
+
+Guarantees: once killed, a run stays killed (latched). If a flag can't be checked, the run
+counts as killed (fail closed).
 
 ```bash
-touch traces/STOP.kill && python -m src.main --mock --fixture risky   # -> killed
+python -m src.safety kill ALL --reason demo
+python -m src.main --mock --fixture risky        # -> killed
+python -m src.safety clear ALL
 ```
 
 ## Secrets and permissions

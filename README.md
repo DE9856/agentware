@@ -63,13 +63,13 @@ Each run prints its status, which parts were wired in, and where its trace is:
 python -c "import json,sys; [print(e['type'], json.dumps(e['payload'])[:110]) for e in map(json.loads, open(sys.argv[1]))]" traces/<run_id>.jsonl
 ```
 
-**4. Pull the kill switch.** Create the flag file, and the next tool call is cancelled
-with status `killed`:
+**4. Pull the kill switch.** Set the flag, and the next tool call is cancelled with status
+`killed`. Ctrl+C mid-run does the same:
 
 ```bash
-mkdir -p traces && touch traces/STOP.kill          # PowerShell: ni -Force traces\STOP.kill
+python -m src.safety kill ALL --reason "demo"      # writes .agw-kill/ALL.kill
 python -m src.main --mock --fixture risky          # -> killed
-rm traces/STOP.kill
+python -m src.safety clear ALL
 ```
 
 **5. Try your own PR.** Write a fixture in the format from

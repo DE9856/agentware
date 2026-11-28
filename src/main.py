@@ -4,7 +4,7 @@ Reads the PR event, builds the tools, guard, tracer and kill switch, and calls
 run_agent(). Each part comes from its owner's package when it exists:
 
     run_agent                 src.agent   (A)
-    PolicyGuard, KillSwitch   src.safety  (C), guard config from .agentware.toml [guard]
+    PolicyGuard, FileKillSwitch  src.safety  (C), guard config from .agentware.toml [guard]
     JsonlTracer               src.safety  (C)
     tools                     src.tools   (B)
 
@@ -39,6 +39,8 @@ PROTECTED_BRANCHES = {"main", "master"}
 SECRET_ENV_VARS = ("GROQ_API_KEY", "GITHUB_TOKEN")
 PR_ENV_VARS = ("PR_REPO", "PR_NUMBER", "PR_HEAD_REF", "PR_BASE_REF", "PR_HEAD_SHA")
 DEFAULT_CONFIG = ".agentware.toml"
+KILL_DIR_ENV = "AGW_KILL_DIR"        # same as C's src/safety/killswitch.py
+DEFAULT_KILL_DIR = ".agw-kill"
 _MAX_TRACE_STR = 2000
 
 
@@ -189,12 +191,18 @@ class FakeTracer:
 
 
 class FakeGuard:
-    """Allows everything except pushing to main/master or the PR's base branch."""
+    """Allows everything except pushing to main/master or the PR's base branch.
 
-    def __init__(self, event: PREvent) -> None:
+    Like C's PolicyGuard, it refuses every call once `kill` has fired.
+    """
+
+    def __init__(self, event: PREvent, kill: KillSwitch | None = None) -> None:
         self.event = event
+        self.kill = kill
 
     def check(self, call: ToolCall) -> tuple[bool, str]:
+        if self.kill is not None and self.kill.is_killed(call.run_id):
+            return False, "killed: kill switch fired"
         if call.name == "push_fix":
             protected = PROTECTED_BRANCHES | {self.event.base_branch}
             if self.event.head_branch in protected:
@@ -203,13 +211,16 @@ class FakeGuard:
 
 
 class FakeKillSwitch:
-    """Killed when <trace_dir>/<run_id>.kill or <trace_dir>/STOP.kill exists."""
+    """Killed when <kill_dir>/<run_id>.kill or <kill_dir>/ALL.kill exists.
 
-    def __init__(self, trace_dir: str | os.PathLike[str] = DEFAULT_TRACE_DIR) -> None:
-        self.trace_dir = Path(trace_dir)
+    Same flag files as C's FileKillSwitch: kill_dir is AGW_KILL_DIR or .agw-kill/.
+    """
+
+    def __init__(self, kill_dir: str | os.PathLike[str] | None = None) -> None:
+        self.kill_dir = Path(kill_dir or os.environ.get(KILL_DIR_ENV) or DEFAULT_KILL_DIR)
 
     def is_killed(self, run_id: str) -> bool:
-        return (self.trace_dir / f"{run_id}.kill").exists() or (self.trace_dir / "STOP.kill").exists()
+        return (self.kill_dir / f"{run_id}.kill").exists() or (self.kill_dir / "ALL.kill").exists()
 
 
 def fake_run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer,
@@ -286,31 +297,43 @@ def resolve_tracer(trace_dir: str | os.PathLike[str]) -> tuple[Tracer, str]:
     return JsonlTracer(trace_dir), "tracer: src.safety.JsonlTracer"
 
 
-def resolve_guard(event: PREvent, tools: list[Tool] | None = None,
+def resolve_guard(event: PREvent, tools: list[Tool] | None = None, kill: KillSwitch | None = None,
                   config_path: str | os.PathLike[str] | None = None) -> tuple[Guard, str]:
     """C's PolicyGuard, configured from the [guard] table of .agentware.toml.
 
-    It reads the current file through the get_file tool, so it can measure
-    how many lines a push_fix really changes.
+    Given the tools, it knows each tool's risk and reads the current file through
+    get_file, so it can measure how many lines a push_fix really changes. Given the
+    kill switch, it refuses every call once the switch has fired.
     """
     try:
-        from src.safety import PolicyGuard, reader_from_tool  # type: ignore[attr-defined]
+        from src.safety import PolicyGuard  # type: ignore[attr-defined]
     except (ImportError, AttributeError):
-        return FakeGuard(event), "guard: fake (src.safety.PolicyGuard not found)"
+        return FakeGuard(event, kill), "guard: fake (src.safety.PolicyGuard not found)"
     config_path = config_path or os.environ.get("AGENTWARE_CONFIG") or DEFAULT_CONFIG
-    get_file = next((t for t in tools or [] if t.name == "get_file"), None)
-    reader = reader_from_tool(get_file) if get_file is not None else None
-    guard = PolicyGuard.from_toml(config_path, event=event, read_original=reader)
+    guard = PolicyGuard.from_toml(config_path, event=event, tools=tools, kill=kill)
     source = config_path if Path(config_path).is_file() else "defaults"
     return guard, f"guard: src.safety.PolicyGuard ({source})"
 
 
-def resolve_kill(trace_dir: str | os.PathLike[str]) -> tuple[KillSwitch, str]:
+def resolve_kill(tracer: Tracer | None = None,
+                 kill_dir: str | os.PathLike[str] | None = None) -> tuple[KillSwitch, str]:
+    """C's FileKillSwitch: flag files in .agw-kill/ (or AGW_KILL_DIR), plus signals."""
     try:
-        from src.safety import KillSwitch as RealKillSwitch  # type: ignore[attr-defined]
+        from src.safety import FileKillSwitch  # type: ignore[attr-defined]
     except (ImportError, AttributeError):
-        return FakeKillSwitch(trace_dir), "kill: fake (src.safety.KillSwitch not found)"
-    return RealKillSwitch(), "kill: src.safety.KillSwitch"
+        return FakeKillSwitch(kill_dir), "kill: fake (src.safety.FileKillSwitch not found)"
+    return FileKillSwitch(kill_dir, tracer=tracer), "kill: src.safety.FileKillSwitch"
+
+
+def install_signals(kill: KillSwitch, run_id: str) -> str:
+    """Turn SIGINT/SIGTERM (cancelling the Actions run, Ctrl+C) into a clean kill."""
+    try:
+        from src.safety import install_signal_handlers  # type: ignore[attr-defined]
+    except (ImportError, AttributeError):
+        return "signals: not handled (src.safety.install_signal_handlers not found)"
+    if install_signal_handlers(kill, run_id):
+        return "signals: SIGINT/SIGTERM kill the run"
+    return "signals: not handled (needs FileKillSwitch on the main thread)"
 
 
 def install_egress(guard: Guard, tracer: Tracer, run_id: str) -> str:
@@ -349,13 +372,17 @@ def run(
     tracer: Tracer | None = None,
     kill: KillSwitch | None = None,
     run_agent: RunAgent | None = None,
+    kill_dir: str | os.PathLike[str] | None = None,
     egress: bool = False,
+    signals: bool = False,
 ) -> RunResult:
     """Wire everything up and run the agent once. Never raises: errors become 'failed'.
 
-    Any part can be passed in (tests do); the rest are resolved as above.
-    egress=True installs C's outbound host allowlist for the whole process
-    (main() does this in real mode; it can't be fully removed, so tests don't).
+    Any part can be passed in (tests do); the rest are resolved as above. Order:
+    tracer -> kill switch (+ signal handlers) -> tools -> guard (knows tools + kill) -> agent.
+    egress=True installs C's outbound host allowlist for the whole process, and
+    signals=True takes over SIGINT/SIGTERM. main() does both; tests don't, since
+    neither can be fully undone inside one process.
     """
     trace_dir = trace_dir or os.environ.get("AGENTWARE_TRACE_DIR") or DEFAULT_TRACE_DIR
     run_id = run_id or new_run_id()
@@ -372,15 +399,17 @@ def run(
             notes.append(f"tracer: fake (src.safety.JsonlTracer failed: {type(exc).__name__}: {exc})")
 
     try:
+        if kill is None:
+            kill, note = resolve_kill(tracer, kill_dir)
+            notes.append(note)
+        if signals:
+            notes.append(install_signals(kill, run_id))
         if tools is None:
             from src.tools import build_tools
 
             tools = build_tools(event, mock=mock, fixture=fixture)
         if guard is None:
-            guard, note = resolve_guard(event, tools)
-            notes.append(note)
-        if kill is None:
-            kill, note = resolve_kill(trace_dir)
+            guard, note = resolve_guard(event, tools, kill)
             notes.append(note)
         if run_agent is None:
             run_agent, note = resolve_run_agent()
@@ -438,7 +467,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[agentware] cannot start: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
 
-    result = run(event, mock=mock, fixture=args.fixture, trace_dir=trace_dir, egress=not mock)
+    result = run(event, mock=mock, fixture=args.fixture, trace_dir=trace_dir, egress=not mock, signals=True)
     print(f"[agentware] {event.repo}#{event.pr_number} run {result.run_id}: {result.status}: {result.summary}")
     for note in result.notes:
         print(f"[agentware]   {note}")
