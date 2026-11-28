@@ -1,0 +1,2 @@
+# Same line endings on every OS, so a fix never looks like it changed every line.
+* text=auto eol=lf
