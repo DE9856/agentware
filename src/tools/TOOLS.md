@@ -12,7 +12,7 @@ file or a line outside the diff give `ok=False` with an `error` you can show the
 |---|---|---|
 | `get_pr_diff` | none | `{"title", "body", "files": [paths], "diff": unified diff}` |
 | `get_file` | `path` | `{"path", "content"}` |
-| `run_tests` | none | `{"passed": bool, "summary", "output"}`; real mode adds `"exit_code"`, `"stage"` (`install` or `test`) and `"commit"` |
+| `run_tests` | none | `{"passed": bool, "summary", "output", "exit_code", "stage", "commit"}`. `stage` is `"install"` (dependencies failed: not the PR's fault) or `"test"`. Mock mode returns the same fields |
 | `get_ci_log` | none | `{"log", "conclusion", "run_url", "workflow"}`; with no CI run: `{"log": "", "note"}` |
 | `post_review_comment` | `path`, `line` (new-file line, must be in the diff), `body` | `{"comment_id", "url"}`, plus `"duplicate": true` if that exact comment already existed |
 | `post_summary` | `body` | `{"comment_id", "url"}`; later calls edit the same comment and add `"updated": true` (or `"unchanged": true`) |
@@ -69,7 +69,9 @@ For the PREvent that matches a fixture, use `mock_event("lint")`. In tests,
 `push_fix` updates the file that `get_file` returns.
 
 Fixture format: `{"pr": {repo, pr_number, head_branch, base_branch, head_sha, title, body},
-"diff": str, "files": {path: content}, "tests": {passed, summary, output}, "ci_log": str}`.
+"diff": str, "files": {path: content}, "tests": {passed, summary, output, stage?, exit_code?},
+"ci_log": str}`. `stage` defaults to `"test"`; set `"stage": "install"` with
+`"passed": false` to simulate dependencies failing to install.
 
 ## Running on PRs (`.github/workflows/agent.yml`)
 

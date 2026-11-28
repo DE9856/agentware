@@ -120,6 +120,24 @@ def test_get_file_missing():
     assert not res.ok and "not found" in res.error
 
 
+def test_mock_run_tests_has_the_same_fields_as_the_real_sandbox():
+    tools, _ = tools_for("broken_build")
+    data = tools["run_tests"].run({}).data
+    assert set(data) == {"passed", "summary", "output", "exit_code", "stage", "commit"}
+    assert data["stage"] == "test" and data["exit_code"] == 1
+    assert tools_for("lint")[0]["run_tests"].run({}).data["exit_code"] == 0
+
+
+def test_fixture_can_simulate_an_install_failure():
+    fx = load_fixture("lint")
+    fx["tests"] = {"passed": False, "stage": "install", "exit_code": 1,
+                   "summary": "installing dependencies failed (only pre-built wheels are allowed)",
+                   "output": "ERROR: Could not find a version that satisfies the requirement leftpad==9"}
+    tools = {t.name: t for t in make_tools(MockBackend(fx))}
+    data = tools["run_tests"].run({}).data
+    assert data["passed"] is False and data["stage"] == "install"
+
+
 def test_broken_build_tests_fail_and_log_explains():
     tools, _ = tools_for("broken_build")
     tests = tools["run_tests"].run({}).data
