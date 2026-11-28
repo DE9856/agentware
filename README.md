@@ -49,12 +49,23 @@ python -m src.main --mock --fixture broken_build   # tests fail: reads the CI lo
 Each run prints its status, which parts were wired in, and where its trace is:
 
 ```
-[agentware] DE9856/agentware-sandbox#2 run r_20261128062340_74f037: done: Review complete: risk low.
+[agentware] A-B-h-akeem/agentware-sandbox#2 run r_20261128084854_78d473: done: **Risk: low**: no risky patterns found
+- Tests: passed (1 passed in 0.01s)
+- Comments: 0 line comments
+- Fixes pushed: `utils/strings.py`: unused import `import os`, typo recieve -> receive
+- Needs a human: nothing
+
+_Agentware mock reviewer (rule-based, no LLM)._
 [agentware]   tracer: src.safety.JsonlTracer
+[agentware]   kill: src.safety.FileKillSwitch
+[agentware]   signals: SIGINT/SIGTERM kill the run
 [agentware]   guard: src.safety.PolicyGuard (.agentware.toml)
 [agentware]   run_agent: src.agent
-[agentware] trace: traces/r_20261128062340_74f037.jsonl
+[agentware] trace: traces/r_20261128084854_78d473.jsonl
 ```
+
+The summary is the same text the agent posts on the PR. In mock mode it comes from the
+keyless rule-based reviewer; with `GROQ_API_KEY` (and `--mock-tools` or real mode) Groq writes it.
 
 **3. Read the audit trail.** It's one JSON event per line: `observe`, `decide`, `tool_call`,
 `tool_result`, `guard_block`, `kill`, `error`, `done`.
