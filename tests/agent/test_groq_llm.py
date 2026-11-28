@@ -1,0 +1,128 @@
+"""GroqLLM against a fake client: no network, no keys."""
+from types import SimpleNamespace as NS
+
+import groq
+import httpx
+import pytest
+
+from src.agent import GroqLLM, LLMError, MockLLM, make_llm, run_agent
+from tests.agent.fakes import EVENT, FakeGuard, FakeKillSwitch, FakeLLM, FakeTracer, call, make_fake_tools
+from src.agent.llm import LLMReply
+
+
+def completion(content="", tool_calls=None, tokens=100):
+    msg = NS(content=content, tool_calls=tool_calls)
+    return NS(choices=[NS(message=msg)], usage=NS(total_tokens=tokens))
+
+
+def tc(name, arguments, id="t1"):
+    return NS(id=id, function=NS(name=name, arguments=arguments))
+
+
+def rate_limit(retry_after=None):
+    headers = {"retry-after": str(retry_after)} if retry_after is not None else {}
+    resp = httpx.Response(429, headers=headers, request=httpx.Request("POST", "https://api.groq.com/x"))
+    return groq.RateLimitError("rate limited", response=resp, body=None)
+
+
+def bad_request():
+    resp = httpx.Response(400, request=httpx.Request("POST", "https://api.groq.com/x"))
+    return groq.BadRequestError("bad", response=resp, body=None)
+
+
+class FakeClient:
+    def __init__(self, outcomes):
+        self.outcomes, self.calls = list(outcomes), []
+        self.chat = NS(completions=NS(create=self._create))
+
+    def _create(self, **kw):
+        self.calls.append(kw)
+        out = self.outcomes.pop(0)
+        if isinstance(out, Exception):
+            raise out
+        return out
+
+
+def llm_with(outcomes, **kw):
+    sleeps = []
+    client = FakeClient(outcomes)
+    return GroqLLM(model="test-model", client=client, sleep=sleeps.append, **kw), client, sleeps
+
+
+def test_parses_tool_calls_and_usage():
+    llm, client, _ = llm_with([completion(tool_calls=[tc("get_file", '{"path": "a.py"}')], tokens=321)])
+    reply = llm.chat([{"role": "user", "content": "hi"}], [{"type": "function", "function": {"name": "get_file"}}])
+    assert reply.tool_calls[0].name == "get_file" and reply.tool_calls[0].args == {"path": "a.py"}
+    assert reply.tokens_used == 321
+    sent = client.calls[0]
+    assert sent["model"] == "test-model" and sent["tool_choice"] == "auto"
+
+
+def test_invalid_json_arguments_become_an_error_not_a_crash():
+    llm, _, _ = llm_with([completion(tool_calls=[tc("get_file", "{not json")])])
+    c = llm.chat([], []).tool_calls[0]
+    assert c.args == {} and "not valid JSON" in c.error
+
+
+def test_retries_429_with_backoff_then_succeeds():
+    llm, client, sleeps = llm_with([rate_limit(), rate_limit(), completion("ok")], base_delay=1.0)
+    assert llm.chat([], []).content == "ok"
+    assert len(client.calls) == 3 and len(sleeps) == 2 and llm.retries == 2
+    assert 0.5 <= sleeps[0] <= 1.0 and 1.0 <= sleeps[1] <= 2.0  # exponential with jitter
+
+
+def test_honours_retry_after_header():
+    llm, _, sleeps = llm_with([rate_limit(retry_after=7), completion("ok")])
+    llm.chat([], [])
+    assert sleeps == [7.0]
+
+
+def test_gives_up_after_max_retries():
+    llm, client, _ = llm_with([rate_limit()] * 3, max_retries=2)
+    with pytest.raises(LLMError, match="RateLimitError"):
+        llm.chat([], [])
+    assert len(client.calls) == 3
+
+
+def test_does_not_retry_non_retryable_errors():
+    llm, client, sleeps = llm_with([bad_request()])
+    with pytest.raises(LLMError):
+        llm.chat([], [])
+    assert len(client.calls) == 1 and sleeps == []
+
+
+def test_make_llm_is_mock_without_keys(monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setenv("MOCK", "0")
+    assert isinstance(make_llm(), MockLLM)
+    monkeypatch.setenv("GROQ_API_KEY", "x")
+    monkeypatch.setenv("MOCK", "1")
+    assert isinstance(make_llm(), MockLLM)
+
+
+def test_run_agent_stops_on_token_budget():
+    tools, _ = make_fake_tools()
+    llm = FakeLLM([LLMReply(tool_calls=[call("get_pr_diff")], tokens_used=900)] * 5)
+    res = run_agent(EVENT, tools, FakeGuard(), FakeTracer(), FakeKillSwitch(), llm=llm, token_budget=2000)
+    assert res.status == "stopped" and "token budget" in res.summary
+
+
+def test_run_agent_returns_bad_arguments_to_llm():
+    tools, repo = make_fake_tools()
+    bad = call("get_file")
+    bad.error = "tool arguments are not valid JSON"
+    llm = FakeLLM([[bad], "ok"])
+    res = run_agent(EVENT, tools, FakeGuard(), FakeTracer(), FakeKillSwitch(), llm=llm)
+    assert res.status == "done" and "get_file" not in [n for n, _ in repo.calls]
+
+
+def test_run_agent_end_to_end_through_groq_client():
+    tools, repo = make_fake_tools()
+    llm, _, _ = llm_with([
+        completion(tool_calls=[tc("get_pr_diff", "{}")]),
+        rate_limit(),
+        completion(tool_calls=[tc("post_summary", '{"body": "Low risk."}', id="t2")]),
+        completion("Reviewed."),
+    ])
+    res = run_agent(EVENT, tools, FakeGuard(), FakeTracer(), FakeKillSwitch(), llm=llm)
+    assert res.status == "done" and repo.summaries == ["Low risk."]
