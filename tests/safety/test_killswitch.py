@@ -219,6 +219,41 @@ def test_cli_kill_defaults_to_all(tmp_path):
     assert FileKillSwitch(tmp_path, environ={}).is_killed("any-run")
 
 
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def run_cli(module, *args):
+    import subprocess
+    import sys
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONWARNINGS"}
+    return subprocess.run([sys.executable, "-W", "error", "-m", module, *args], cwd=ROOT, env=env,
+                          capture_output=True, text=True, timeout=60)
+
+
+@pytest.mark.parametrize("module", ["src.safety", "src.safety.killswitch"])
+def test_cli_commands_run_without_warnings(tmp_path, module):
+    d = str(tmp_path / "kill")
+    r = run_cli(module, "--dir", d, "kill", "r1", "--reason", "demo")
+    assert r.returncode == 0 and r.stderr == "" and "killed r1" in r.stdout
+    assert (tmp_path / "kill" / "r1.kill").is_file()
+    r = run_cli(module, "--dir", d, "status", "r1")
+    assert r.returncode == 0 and r.stderr == "" and json.loads(r.stdout)["killed"] is True
+    r = run_cli(module, "--dir", d, "clear", "r1")
+    assert r.returncode == 0 and r.stderr == "" and not (tmp_path / "kill" / "r1.kill").exists()
+
+
+def test_package_exports_are_lazy_but_complete():
+    import src.safety as pkg
+    from src.safety import JsonlTracer, PolicyGuard, egress  # noqa: F401
+    from src.safety import FileKillSwitch as FKS
+    assert FKS is FileKillSwitch
+    assert set(pkg.__all__) <= set(dir(pkg))
+    for name in pkg.__all__:
+        assert getattr(pkg, name) is not None
+    with pytest.raises(AttributeError):
+        pkg.no_such_name  # noqa: B018
+
+
 # --- Guard integration -----------------------------------------------------------
 
 def test_guard_blocks_killed_run_without_using_budget(ks):

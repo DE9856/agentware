@@ -12,12 +12,16 @@ Triggers:
 - **Flag file.** ``<kill_dir>/<run_id>.kill`` kills one run and
   ``<kill_dir>/ALL.kill`` kills every run. ``kill_dir`` is the
   ``AGW_KILL_DIR`` env var, or ``.agw-kill/``. Create flags with
-  ``FileKillSwitch.kill()``, which the dashboard's Kill button will call, or
+  ``FileKillSwitch.kill()``, which the dashboard's Kill button calls, or
   from a shell::
 
       python -m src.safety kill <run_id|ALL> --reason "looks wrong"
       python -m src.safety status [<run_id>]
       python -m src.safety clear <run_id|ALL>
+
+  ``python -m src.safety.killswitch ...`` is an alias that takes the same
+  arguments (and, since ``src/safety/__init__.py`` imports lazily, runs
+  without runpy's RuntimeWarning).
 
 - **Signal.** In GitHub Actions a flag file can't reach the runner, but
   cancelling the workflow sends SIGINT and then SIGTERM.
@@ -403,3 +407,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(json.dumps({"run_id": args.run_id, "killed": info is not None, **({"info": info} if info else {})}))
     return 0
 
+
+if __name__ == "__main__":     # python -m src.safety.killswitch (alias of python -m src.safety)
+    raise SystemExit(main())
