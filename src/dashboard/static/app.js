@@ -7,7 +7,7 @@
   const $ = (id) => document.getElementById(id);
   const log = $("log"), runSel = $("run"), conn = $("conn"), banner = $("banner");
   const state = { run: null, offset: 0, pinned: false, busy: false, armed: null, armTimer: null,
-                  mode: null, replayOf: "" };
+                  mode: null, replayOf: "", seen: null };
 
   // Replay mode (python -m src.dashboard --trace ...): no Kill controls, no
   // kill-flag banner, a "REPLAY of <file>" badge instead of "live".
@@ -71,7 +71,16 @@
     setConn(true, "live");
     const runs = data.runs || [];
     const ids = runs.map((r) => r.run_id);
-    if (!state.pinned || !ids.includes(state.run)) {
+    // Follow on: a trace file that wasn't there at the last listing is a new
+    // run. Switch to it (newest first), even if another run was picked.
+    const fresh = state.seen ? ids.filter((id) => !state.seen.has(id)) : [];
+    state.seen = new Set(ids);
+    if (fresh.length && $("follow").checked && fresh[0] !== state.run) {
+      state.run = fresh[0];
+      state.pinned = false;
+      resetLog();
+    } else if (!ids.includes(state.run) || (!state.pinned && $("follow").checked)) {
+      // Nothing shown yet (or its file is gone), or following the newest run.
       const newest = ids.length ? ids[0] : null;
       if (newest !== state.run) { state.run = newest; resetLog(); }
     }
@@ -174,7 +183,14 @@
     poll();
   });
 
-  refreshRuns().then(poll);
-  setInterval(refreshRuns, 2000);
-  setInterval(poll, 1000);
+  // One tick a second: list runs (and switch to a new one), then fetch rows,
+  // so a fresh run shows within one poll.
+  let ticking = false;
+  async function tick() {
+    if (ticking) return;
+    ticking = true;
+    try { await refreshRuns(); await poll(); } finally { ticking = false; }
+  }
+  tick();
+  setInterval(tick, 1000);
 })();
