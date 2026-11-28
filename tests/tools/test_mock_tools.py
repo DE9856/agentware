@@ -180,6 +180,7 @@ def test_mock_writes_are_idempotent_like_github():
     assert tools["post_summary"].run({"body": "v1"}).data["unchanged"] is True
     assert tools["post_summary"].run({"body": "v2"}).data["updated"] is True
     assert [s["body"] for s in backend.summaries] == ["v2"]
+    assert backend.summaries[0]["history"] == ["v1", "v2"]     # earlier versions stay visible
 
     content = tools["get_file"].run({"path": "utils/strings.py"}).data["content"]
     res = tools["push_fix"].run({"path": "utils/strings.py", "new_content": content, "message": "m"})
@@ -194,6 +195,7 @@ def test_push_fix_updates_file_and_records_commit():
     assert res.data["branch"] == "feature/strip-tags"
     assert tools["get_file"].run({"path": "utils/strings.py"}).data["content"] == fixed
     assert backend.commits[0]["message"] == "Remove unused import"
+    assert backend.commits[0]["content"] == fixed
 
 
 def test_push_fix_unknown_file():

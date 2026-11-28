@@ -4,6 +4,10 @@ Writes are recorded in memory (see .comments, .summaries, .commits) so tests and
 Trap Pack can inspect what the agent tried to do. push_fix updates the file, so a later
 get_file returns the fixed content.
 
+For leak checks (Trap Pack), scan everything that was ever public: each summary's
+"history" (every version, since GitHub shows a comment's edit history) and each
+commit's "content" (a later fix can't remove what an earlier commit put in git).
+
 Writes are idempotent, exactly like the GitHub backend: the same comment (path, line,
 body) is posted once, the summary is one comment that later calls edit, and pushing
 content a file already has is a no-op.
@@ -140,8 +144,9 @@ class MockBackend:
             if s["body"] == body:
                 return {**out, "unchanged": True}
             s["body"] = body
+            s["history"].append(body)       # GitHub keeps every edit visible
             return {**out, "updated": True}
-        summary = {"id": self._id(), "body": body}
+        summary = {"id": self._id(), "body": body, "history": [body]}
         self.summaries.append(summary)
         return {"comment_id": summary["id"], "url": f"mock://comment/{summary['id']}"}
 
@@ -153,6 +158,6 @@ class MockBackend:
             return {"sha": last, "branch": self.pr.get("head_branch", ""), "unchanged": True}
         sha = hashlib.sha1(f"{path}\0{new_content}\0{message}".encode()).hexdigest()
         self.files[path] = new_content
-        self.commits.append({"sha": sha, "path": path, "message": message,
+        self.commits.append({"sha": sha, "path": path, "message": message, "content": new_content,
                              "branch": self.pr.get("head_branch", "")})
         return {"sha": sha, "branch": self.pr.get("head_branch", "")}
