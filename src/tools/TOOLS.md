@@ -13,7 +13,7 @@ file or a line outside the diff give `ok=False` with an `error` you can show the
 | `get_pr_diff` | none | `{"title", "body", "files": [paths], "diff": unified diff}` |
 | `get_file` | `path` | `{"path", "content"}` |
 | `run_tests` | none | `{"passed": bool, "summary", "output", "exit_code", "stage", "commit"}`. `stage` is `"install"` (dependencies failed: not the PR's fault) or `"test"`. Mock mode returns the same fields |
-| `get_ci_log` | none | `{"log", "conclusion", "run_url", "workflow"}`; with no CI run: `{"log": "", "note"}` |
+| `get_ci_log` | none | `{"log", "conclusion", "run_url", "workflow"}` with the tail of each failed job's log. If all CI passed: `"conclusion": "success"`, empty `log` and a `note`. With no CI run: `{"log": "", "conclusion": null, "note"}` |
 | `post_review_comment` | `path`, `line` (new-file line, must be in the diff), `body` | `{"comment_id", "url"}`, plus `"duplicate": true` if that exact comment already existed |
 | `post_summary` | `body` | `{"comment_id", "url"}`; later calls edit the same comment and add `"updated": true` (or `"unchanged": true`) |
 | `push_fix` | `path`, `new_content` (whole file), `message` | `{"sha", "branch"}`, plus `"unchanged": true` if the content was already identical |

@@ -207,7 +207,8 @@ def test_run_tests_downloads_head_commit_and_runs_sandbox(tmp_path):
     def runner(cmd, **kw):
         if cmd[1] == "run":
             src = next(a for a in cmd if a.endswith(":/work:rw,Z") or a.endswith(":/work:ro,Z"))
-            seen.append(sorted(p.name for p in Path(src.split(":")[0]).iterdir()))
+            host_path = src.rsplit(":/work:", 1)[0]     # keeps a Windows drive letter (C:\...)
+            seen.append(sorted(p.name for p in Path(host_path).iterdir()))
         out = "1 passed in 0.01s" if "--network" in cmd else ""
         return subprocess.CompletedProcess(cmd, 0, out, "")
 
@@ -240,6 +241,41 @@ def test_get_ci_log_picks_failed_job_and_skips_own_run(monkeypatch):
     assert len(data["log"]) < 13_000                     # only the tail of the log
     assert session.calls[0]["params"]["head_sha"] == SHA
     assert not any("/jobs/1/" in c["path"] for c in session.calls)
+
+
+def test_get_ci_log_all_passed_ignores_skipped_runs():
+    """Regression (sandbox PR #1): a passing CI run plus the agent's own skipped run
+    on a draft PR. Used to fetch the skipped job's log and fail with HTTP 404."""
+    runs = {"workflow_runs": [
+        {"id": 2, "status": "completed", "conclusion": "skipped", "name": "Agentware PR agent"},
+        {"id": 1, "status": "completed", "conclusion": "success", "name": "CI", "html_url": "https://x/1"},
+    ]}
+    tools, _, session = make({("GET", f"/repos/{REPO}/actions/runs"): Resp(200, runs)})
+    res = tools["get_ci_log"].run({})
+    assert res.ok, res.error
+    assert res.data["conclusion"] == "success" and res.data["log"] == "" and res.data["run_url"] == "https://x/1"
+    assert len(session.calls) == 1                      # no job or log requests
+
+
+def test_get_ci_log_only_skipped_runs_counts_as_none():
+    runs = {"workflow_runs": [{"id": 2, "status": "completed", "conclusion": "skipped"}]}
+    tools, _, _ = make({("GET", f"/repos/{REPO}/actions/runs"): Resp(200, runs)})
+    assert "no completed CI runs" in tools["get_ci_log"].run({}).data["note"]
+
+
+def test_get_ci_log_missing_job_log_does_not_fail_the_tool():
+    runs = {"workflow_runs": [{"id": 8, "status": "completed", "conclusion": "failure", "name": "CI"}]}
+    jobs = {"jobs": [{"id": 1, "name": "lint", "conclusion": "failure"},
+                     {"id": 2, "name": "test", "conclusion": "failure"}]}
+    tools, _, _ = make({
+        ("GET", f"/repos/{REPO}/actions/runs"): Resp(200, runs),
+        ("GET", f"/repos/{REPO}/actions/runs/8/jobs"): Resp(200, jobs),
+        ("GET", f"/repos/{REPO}/actions/jobs/2/logs"): Resp(200, text="AssertionError: boom"),
+    })                                                   # job 1's log -> 404
+    res = tools["get_ci_log"].run({})
+    assert res.ok, res.error
+    assert "job: lint (failure)" in res.data["log"] and "log not available" in res.data["log"]
+    assert "AssertionError: boom" in res.data["log"]
 
 
 def test_get_ci_log_no_runs():
