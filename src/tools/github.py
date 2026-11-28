@@ -11,8 +11,8 @@ Reliability (step 4):
   429 and rate-limit 403s, with exponential backoff inside a 90 s budget (retry.py).
 - Writes are never blindly re-sent. Each attempt first checks whether an earlier
   attempt already landed, so a retry (or a re-run of the agent) can't duplicate:
-  review comments carry a hidden marker <!-- agw:KEY --> built from path, line and
-  body; the summary is one comment per PR, edited in place; push_fix is a no-op
+  review comments carry a hidden marker <!-- agw:KEY --> built from path and line
+  (one agent comment per line); the summary is one comment per PR, edited in place; push_fix is a no-op
   when the file already has the new content.
 """
 from __future__ import annotations

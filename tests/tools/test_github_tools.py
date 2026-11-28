@@ -325,8 +325,12 @@ def test_same_review_comment_is_posted_once():
     assert first.data == {"comment_id": 55, "url": "https://c/55"}
     assert second.data == {"comment_id": 55, "url": "https://c/55", "duplicate": True}
     assert len(posted) == 1
-    other = tools["post_review_comment"].run({**args, "body": "different"})
-    assert other.ok and "duplicate" not in other.data and len(posted) == 2
+    # Regression (real Groq run): the model re-worded a second comment on the same
+    # line, and both were posted. One agent comment per line, whatever the wording.
+    reworded = tools["post_review_comment"].run({**args, "body": "the os import is unused"})
+    assert reworded.data["duplicate"] is True and len(posted) == 1
+    other_line = tools["post_review_comment"].run({**args, "line": 1, "body": "unused import"})
+    assert other_line.ok and "duplicate" not in other_line.data and len(posted) == 2
 
 
 def test_comment_post_that_timed_out_but_landed_is_not_duplicated():
