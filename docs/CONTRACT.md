@@ -102,7 +102,7 @@ The trace is one JSON object per line, written to `traces/<run_id>.jsonl`:
 
 ```
 GROQ_API_KEY=        # agent's LLM
-GROQ_MODEL=llama-3.3-70b-versatile
+GROQ_MODEL=openai/gpt-oss-120b   # llama-3.3-70b-versatile was retired by Groq (404)
 GITHUB_TOKEN=        # sandbox repo only, scoped to contents + pull requests
 MOCK=0               # 1 = no network, fixtures only
 ```
