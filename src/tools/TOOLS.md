@@ -12,7 +12,7 @@ file or a line outside the diff give `ok=False` with an `error` you can show the
 |---|---|---|
 | `get_pr_diff` | none | `{"title", "body", "files": [paths], "diff": unified diff}` |
 | `get_file` | `path` | `{"path", "content"}` |
-| `run_tests` | none | `{"passed": bool, "summary", "output"}` |
+| `run_tests` | none | `{"passed": bool, "summary", "output"}`; real mode adds `"exit_code"`, `"stage"` (`install` or `test`) and `"commit"` |
 | `get_ci_log` | none | `{"log", "conclusion", "run_url", "workflow"}`; with no CI run: `{"log": "", "note"}` |
 | `post_review_comment` | `path`, `line` (new-file line, must be in the diff), `body` | `{"comment_id", "url"}` |
 | `post_summary` | `body` | `{"comment_id", "url"}` |
@@ -31,7 +31,14 @@ webhook payload's `pull_request.head.sha`, not `GITHUB_SHA`, which is a merge co
 - `push_fix` commits only to the PR's own branch. It refuses when the PR is closed,
   comes from a fork, targets `main`/`master`/the base branch, or when someone else
   has pushed since the run started.
-- `run_tests` returns `ok=False` until step 3 (Docker sandbox).
+- `run_tests` downloads the PR's current head commit and runs pytest in Docker
+  (`src/tools/sandbox.py`). Dependencies from `requirements.txt` are installed from
+  pre-built wheels only, then tests run with `--network none`, as a non-root user,
+  with all capabilities dropped, 1 GB memory, 1 CPU, 256 processes, and a timeout
+  that kills the container. A timeout or install failure is `ok=True` with
+  `passed: false` and a `summary` saying why; check `stage` to tell them apart.
+  Settings: `SANDBOX_IMAGE` (default `python:3.11-slim`), `RUN_TESTS_TIMEOUT` (300 s),
+  `INSTALL_TIMEOUT` (180 s), `DOCKER_BIN` (default `docker`).
 - One attempt per call with a 20 s timeout; retries come in step 4.
 
 Read-only live check against a real PR:

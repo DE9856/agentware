@@ -4,6 +4,8 @@ Writes go to the PR only: review comments, one summary comment, and commits to t
 PR's head branch. push_fix refuses to touch the base branch, a default-looking
 branch (main/master), or a branch in a fork.
 
+run_tests downloads the PR's head commit and runs pytest in Docker (sandbox.py).
+
 Retries, backoff and idempotency are added in step 4; this module makes one
 attempt per call, with a timeout.
 """
@@ -12,6 +14,9 @@ from __future__ import annotations
 import base64
 import os
 import re
+import subprocess
+import tempfile
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
@@ -20,6 +25,7 @@ import requests
 from src.contracts import PREvent
 from src.tools.base import ToolError
 from src.tools.mock import parse_diff
+from src.tools.sandbox import MAX_TARBALL_BYTES, run_tests_in_docker, safe_extract
 
 API = "https://api.github.com"
 TIMEOUT = 20                 # seconds per HTTP request
@@ -41,7 +47,8 @@ def check_path(path: str) -> str:
 
 
 class GitHubBackend:
-    def __init__(self, event: PREvent, token: str, session: Any = None, api: str = API) -> None:
+    def __init__(self, event: PREvent, token: str, session: Any = None, api: str = API,
+                 runner: Any = None) -> None:
         if not _REPO.match(event.repo):
             raise ValueError(f"repo must look like 'owner/name', got {event.repo!r}")
         if not token:
@@ -55,6 +62,7 @@ class GitHubBackend:
             "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": "agentware-pr-agent",
         }
+        self.runner = runner or subprocess.run   # swapped out in tests
         self.head_sha = event.head_sha     # moves forward when push_fix commits
         self._diff: str | None = None
         self._commentable: dict[str, set[int]] | None = None
@@ -160,8 +168,19 @@ class GitHubBackend:
             raise ToolError(f"{path} is not a UTF-8 text file") from None
 
     def run_tests(self) -> dict:
-        raise ToolError("run_tests against the real repo arrives in step 3 (Docker sandbox); "
-                        "use MOCK=1 until then")
+        """Download the PR at its current head commit and run pytest in the Docker sandbox."""
+        resp = self._request("GET", f"{self._repo}/tarball/{self.head_sha}", stream=True)
+        chunks, size = [], 0
+        for chunk in resp.iter_content(1 << 20):
+            size += len(chunk)
+            if size > MAX_TARBALL_BYTES:
+                raise ToolError(f"repository archive is larger than {MAX_TARBALL_BYTES // 2**20} MB")
+            chunks.append(chunk)
+        with tempfile.TemporaryDirectory(prefix="agw-src-") as tmp:
+            root = safe_extract(b"".join(chunks), Path(tmp))
+            result = run_tests_in_docker(root, runner=self.runner)
+        result["commit"] = self.head_sha
+        return result
 
     def get_ci_log(self) -> dict:
         own_run = os.environ.get("GITHUB_RUN_ID")

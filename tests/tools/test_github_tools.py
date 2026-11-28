@@ -1,6 +1,7 @@
 """GitHub backend against a fake HTTP session: checks the exact API calls, no network."""
 import base64
 import json
+from pathlib import Path
 
 import pytest
 import requests
@@ -32,6 +33,10 @@ class Resp:
         self.text = text if text is not None else (json.dumps(body) if body is not None else "")
         self.content = self.text.encode()
         self.headers = headers or {}
+
+    def iter_content(self, size):
+        for i in range(0, len(self.content), size):
+            yield self.content[i:i + size]
 
     def json(self):
         if self._body is None:
@@ -154,10 +159,34 @@ def test_get_file_directory_and_missing():
     assert not res.ok and "HTTP 404" in res.error
 
 
-def test_run_tests_not_available_until_step_3():
-    tools, _, _ = make({})
-    res = tools["run_tests"].run({})
-    assert not res.ok and "step 3" in res.error
+def test_run_tests_downloads_head_commit_and_runs_sandbox(tmp_path):
+    import io
+    import subprocess
+    import tarfile
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        data = b"def test_ok():\n    assert True\n"
+        info = tarfile.TarInfo("acme-sandbox-aaa/test_app.py")
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    tar_resp = Resp(200)
+    tar_resp.content = buf.getvalue()
+
+    seen = []
+    def runner(cmd, **kw):
+        if cmd[1] == "run":
+            src = next(a for a in cmd if a.endswith(":/work:rw,Z") or a.endswith(":/work:ro,Z"))
+            seen.append(sorted(p.name for p in Path(src.split(":")[0]).iterdir()))
+        out = "1 passed in 0.01s" if "--network" in cmd else ""
+        return subprocess.CompletedProcess(cmd, 0, out, "")
+
+    session = FakeSession({("GET", f"/repos/{REPO}/tarball/{SHA}"): tar_resp})
+    backend = GitHubBackend(EVENT, token="tok", session=session, runner=runner)
+    res = {t.name: t for t in make_tools(backend)}["run_tests"].run({})
+    assert res.ok, res.error
+    assert res.data["passed"] is True and res.data["commit"] == SHA
+    assert seen == [["test_app.py"], ["test_app.py"]]       # both containers saw the repo root
+    assert session.calls[0]["stream"] is True
 
 
 def test_get_ci_log_picks_failed_job_and_skips_own_run(monkeypatch):
