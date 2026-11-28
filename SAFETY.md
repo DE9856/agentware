@@ -93,9 +93,27 @@ Event types: `observe`, `decide`, `tool_call`, `tool_result`, `guard_block`, `ki
 
 ## 3. Live monitoring (dashboard)
 
-`src/dashboard/` (Balaji) is a small local web page that tails the trace while the run is
-in progress and has a **Kill** button. *Launch instructions will be added when it lands
-on master.*
+[src/dashboard/](src/dashboard/) is a small local web page (standard library only). It tails
+`traces/*.jsonl` while a run is in progress and has a **Kill** button.
+
+```bash
+python -m src.dashboard                 # http://127.0.0.1:8765
+python -m src.main --mock --fixture risky   # in a second terminal: watch it live
+```
+
+- **Live:** the page polls new trace lines and renders each event (tool calls, results,
+  guard blocks, kills). It lists runs newest first, each with its kill status.
+- **Kill button:** calls `FileKillSwitch.kill(run_id, reason, by="dashboard")` for the run
+  on screen, or for `ALL`. The agent sees it at its next check. That works because
+  `src/main.py` gives the tracer, the kill switch and the agent the same `run_id`.
+- **Locked down:**
+  - it binds to `127.0.0.1` only, with no host option;
+  - requests must carry a `127.0.0.1`/`localhost` `Host` header (stops DNS rebinding);
+  - the kill request must be same-origin JSON;
+  - every trace value is HTML-escaped, since traces hold untrusted PR text;
+  - a strict Content-Security-Policy allows no inline scripts.
+
+Options: `--port`, `--traces <dir>`, `--kill-dir <dir>` (default `AGW_KILL_DIR` or `.agw-kill`).
 
 ## 4. Kill switch
 
@@ -110,7 +128,7 @@ Ways to trigger it:
 - **Flag file:** `.agw-kill/ALL.kill` stops every run, and `.agw-kill/<run_id>.kill` stops
   one. The folder is `AGW_KILL_DIR` if set, and `.agw-kill/` is gitignored. Use the CLI:
   `python -m src.safety kill <run_id|ALL> --reason "looks wrong"`, then `status` or `clear`.
-- **Dashboard:** the Kill button writes the same flag file.
+- **Dashboard:** the Kill button (above) writes the same flag file.
 - **In Actions:** cancel the workflow run. Cancelling sends SIGINT. `src/main.py` installs
   signal handlers that latch the kill, so the run ends `killed` at its next check, and the
   trace summary and upload steps still run: the `kill` event lands in the run's artifacts. A
