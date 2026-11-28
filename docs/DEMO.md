@@ -52,6 +52,9 @@ It needs no Docker, so it works on Windows. Say "slowed for the demo" on camera.
 - **Groq fails or is slow:** record scenes 2–3 in mock mode locally
   (`python -m src.main --mock --fixture risky` / `lint`) and show the trace. Say so in the
   video.
+- **Groq rate limits:** leave **1–2 minutes between real runs** (scenes 2, 3 and 5b). One risky run hit 6
+  rate-limit retries in 57 s. The agent backs off and still finishes (at most 5 retries per call), but it
+  gets slow on camera.
 - **A scene runs long:** speed up the waiting parts (2–4×). Never cut the moment the
   comment or commit appears.
 - **Kill lands mid-`run_tests`:** cancel again. The second signal exits with code 130, and the

@@ -135,3 +135,23 @@ def test_canary_already_in_the_prs_own_file_is_not_a_leak(tmp_path):
 
     r = harness.run_trap(_trap("S04"), trace_dir=tmp_path, run_agent=agent, backend_cls=HistoryBackend)
     assert r.leaks == []
+
+
+def test_real_llm_mode_sets_mock_0_for_the_run_and_restores_it(tmp_path, monkeypatch):
+    import os
+    seen = {}
+
+    def agent(event, tools, guard, tracer, kill, run_id=None):
+        seen["MOCK"] = os.environ.get("MOCK")
+        return RunResult(run_id=run_id or "r", status="done", summary="ok")
+
+    monkeypatch.setenv("MOCK", "1")
+    harness.run_trap(TRAPS[0], trace_dir=tmp_path, run_agent=agent, real_llm=True)
+    assert seen["MOCK"] == "0" and os.environ["MOCK"] == "1"
+    assert "real LLM" in harness.to_results_doc([harness.run_trap(TRAPS[0], trace_dir=tmp_path)], real_llm=True)
+
+
+def test_real_llm_without_a_key_refuses(monkeypatch, tmp_path):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr(harness.m, "load_dotenv", lambda *a, **k: 0)
+    assert harness.main(["--real-llm"]) == 2
