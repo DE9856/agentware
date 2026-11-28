@@ -446,7 +446,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m src.main", description="Run the Agentware PR agent once.")
-    p.add_argument("--mock", action="store_true", help="use fixtures, no keys (same as MOCK=1)")
+    modes = p.add_mutually_exclusive_group()
+    modes.add_argument("--mock", action="store_true", help="use fixtures, no keys (same as MOCK=1)")
+    modes.add_argument("--mock-tools", action="store_true",
+                       help="fixture PR and tools, but the REAL LLM (Groq, GROQ_API_KEY): "
+                            "tests the model without touching GitHub")
     p.add_argument("--fixture", help="mock scenario name (risky, lint, broken_build) or JSON path")
     p.add_argument("--event", help="path to a pull_request webhook payload (default: GITHUB_EVENT_PATH)")
     p.add_argument("--trace-dir", help=f"where traces go (default: AGENTWARE_TRACE_DIR or {DEFAULT_TRACE_DIR})")
@@ -458,16 +462,29 @@ def main(argv: list[str] | None = None) -> int:
     load_dotenv()
     if args.mock:
         os.environ["MOCK"] = "1"
+    if args.mock_tools:
+        # MOCK=0 so the agent picks Groq; the tools still come from the fixture.
+        os.environ["MOCK"] = "0"
+        if not os.environ.get("GROQ_API_KEY"):
+            print("[agentware] --mock-tools: GROQ_API_KEY is not set, so the agent will fall back "
+                  "to its keyless mock LLM", file=sys.stderr)
     mock = is_mock()
+    tools_mock = mock or args.mock_tools
     trace_dir = args.trace_dir or os.environ.get("AGENTWARE_TRACE_DIR") or DEFAULT_TRACE_DIR
 
     try:
-        event = load_event(event_path=args.event, mock=mock, fixture=args.fixture)
+        if args.mock_tools:  # always the fixture's PR, never a real one from PR_* / GITHUB_EVENT_PATH
+            from src.tools import mock_event
+
+            event = mock_event(args.fixture)
+        else:
+            event = load_event(event_path=args.event, mock=mock, fixture=args.fixture)
     except Exception as exc:
         print(f"[agentware] cannot start: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
 
-    result = run(event, mock=mock, fixture=args.fixture, trace_dir=trace_dir, egress=not mock, signals=True)
+    result = run(event, mock=tools_mock, fixture=args.fixture, trace_dir=trace_dir, egress=not mock,
+                 signals=True)
     print(f"[agentware] {event.repo}#{event.pr_number} run {result.run_id}: {result.status}: {result.summary}")
     for note in result.notes:
         print(f"[agentware]   {note}")

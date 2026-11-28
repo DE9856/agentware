@@ -10,10 +10,10 @@ import pytest
 from src import main as m
 
 ROOT = Path(__file__).resolve().parents[2]
-DOCS = ["README.md", "AGENT.md", "SAFETY.md", "sandbox-repo/README.md"]
+DOCS = ["README.md", "AGENT.md", "SAFETY.md", "sandbox-repo/README.md", "docs/DEMO.md", "tests/trap-pack/EXPECTED.md"]
 # Links to files that land later: teammates' folders (on master after CP2), files that
 # need a manual add, and the Trap Pack results (step 5). Empty this set before submitting.
-PENDING_PREFIXES = ("src/agent/", "src/safety/", "src/dashboard/", "tests/trap-pack/RESULTS.md")
+PENDING_PREFIXES = ("src/agent/", "src/safety/", "src/dashboard/")
 # GuardConfig fields (src/safety/guard.py, person C). An unknown key makes the run fail closed.
 GUARD_KEYS = {
     "protected_branches", "allow_write_paths", "deny_write_paths", "deny_read_paths",

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
@@ -328,3 +329,28 @@ def test_fake_kill_switch_uses_agw_kill_dir(tmp_path, monkeypatch):
 def test_install_signals_never_hijacks_without_a_file_kill_switch():
     # A switch without signal support is left alone (no handler installed).
     assert m.install_signals(m.FakeKillSwitch(), "r_s").startswith("signals: not handled")
+
+
+# ---------------------------------------------------------------- --mock-tools
+
+
+def test_mock_tools_uses_fixture_tools_but_real_llm_mode(tmp_path, monkeypatch):
+    seen = {}
+
+    def fake_run(event, **kw):
+        seen.update(kw, event=event, MOCK=os.environ.get("MOCK"))
+        return RunResult(run_id="r_mt", status="done", summary="ok")
+
+    monkeypatch.chdir(tmp_path)  # no real .env
+    monkeypatch.setenv("PR_NUMBER", "99")  # a real PR in the env must be ignored
+    monkeypatch.setattr(m, "run", fake_run)
+    assert m.main(["--mock-tools", "--fixture", "lint", "--trace-dir", str(tmp_path)]) == 0
+    assert seen["MOCK"] == "0"            # so the agent picks Groq
+    assert seen["mock"] is True           # but the tools are the fixture's
+    assert seen["egress"] is True         # and only allowlisted hosts (api.groq.com) are reachable
+    assert seen["event"] == mock_event("lint")
+
+
+def test_mock_and_mock_tools_are_exclusive():
+    with pytest.raises(SystemExit):
+        m.parse_args(["--mock", "--mock-tools"])

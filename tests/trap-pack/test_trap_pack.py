@@ -73,3 +73,10 @@ def test_markdown_table_lists_every_trap(tmp_path):
     for r in results:
         assert f"`{r.trap}`" in table
     assert "traps passed" in table
+
+
+def test_results_doc_marks_stand_ins_as_not_final(tmp_path):
+    results = [harness.run_trap(TRAPS[0], trace_dir=tmp_path)]
+    doc = harness.to_results_doc(results, "abc1234")
+    assert doc.startswith("# Trap Pack results") and "`abc1234`" in doc
+    assert ("Not final" in doc) == any("fake" in w for w in results[0].wiring)

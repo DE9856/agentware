@@ -95,6 +95,10 @@ To get a demo repo with the three seeded PRs:
 **Actions → PR agent → Run workflow** in this repo, which runs the whole pipeline in mock
 mode.
 
+To try the **real LLM without touching GitHub**, put `GROQ_API_KEY` in `.env` and run
+`python -m src.main --mock-tools --fixture lint`. That uses the fixture PR and tools, but Groq
+makes the decisions.
+
 Running real mode locally works too. Copy `.env.example` to `.env`, set `MOCK=0`,
 `GROQ_API_KEY` and a `GITHUB_TOKEN` scoped to the sandbox repo, then point it at a PR:
 
