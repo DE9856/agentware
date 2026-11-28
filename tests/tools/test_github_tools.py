@@ -84,10 +84,41 @@ def contents(text, sha="blob1"):
                       "content": base64.b64encode(text.encode()).decode()})
 
 
+class Clock:
+    """Fake time: sleep() advances it instantly and records each wait."""
+
+    def __init__(self):
+        self.now, self.sleeps = 0.0, []
+
+    def sleep(self, s):
+        self.sleeps.append(s)
+        self.now += s
+
+    def __call__(self):
+        return self.now
+
+
+EMPTY_COMMENTS = {
+    ("GET", f"/repos/{REPO}/pulls/7/comments"): Resp(200, []),
+    ("GET", f"/repos/{REPO}/issues/7/comments"): Resp(200, []),
+}
+
+
+def backend_for(session, event=EVENT, **kw):
+    clock = Clock()
+    backend = GitHubBackend(event, token="tok", session=session, sleep=clock.sleep, clock=clock, **kw)
+    backend.fake_clock = clock
+    return backend
+
+
 def make(routes):
-    session = FakeSession(routes)
-    backend = GitHubBackend(EVENT, token="tok", session=session)
+    session = FakeSession({**EMPTY_COMMENTS, **routes})
+    backend = backend_for(session)
     return {t.name: t for t in make_tools(backend)}, backend, session
+
+
+def methods(session):
+    return [c["method"] for c in session.calls]
 
 
 BASE_ROUTES = {
@@ -181,7 +212,7 @@ def test_run_tests_downloads_head_commit_and_runs_sandbox(tmp_path):
         return subprocess.CompletedProcess(cmd, 0, out, "")
 
     session = FakeSession({("GET", f"/repos/{REPO}/tarball/{SHA}"): tar_resp})
-    backend = GitHubBackend(EVENT, token="tok", session=session, runner=runner)
+    backend = backend_for(session, runner=runner)
     res = {t.name: t for t in make_tools(backend)}["run_tests"].run({})
     assert res.ok, res.error
     assert res.data["passed"] is True and res.data["commit"] == SHA
@@ -219,27 +250,108 @@ def test_get_ci_log_no_runs():
 
 # ---- writes ----
 
-def test_post_review_comment_payload():
+def test_post_review_comment_payload_has_idempotency_marker():
     routes = dict(BASE_ROUTES)
     routes[("POST", f"/repos/{REPO}/pulls/7/comments")] = Resp(201, {"id": 55, "html_url": "https://c/55"})
     tools, _, session = make(routes)
     res = tools["post_review_comment"].run({"path": "app.py", "line": 2, "body": "unused import"})
     assert res.ok and res.data == {"comment_id": 55, "url": "https://c/55"}
-    assert session.calls[-1]["json"] == {"body": "unused import", "commit_id": SHA, "path": "app.py",
-                                         "line": 2, "side": "RIGHT"}
+    sent = session.calls[-1]["json"]
+    assert sent["body"].startswith("unused import\n\n<!-- agw:") and sent["body"].endswith(" -->")
+    assert {k: v for k, v in sent.items() if k != "body"} == {
+        "commit_id": SHA, "path": "app.py", "line": 2, "side": "RIGHT"}
 
 
 def test_post_review_comment_off_diff_never_calls_github():
     tools, _, session = make(dict(BASE_ROUTES))
     assert "not part of the diff" in tools["post_review_comment"].run({"path": "app.py", "line": 9, "body": "x"}).error
     assert "not changed" in tools["post_review_comment"].run({"path": "other.py", "line": 1, "body": "x"}).error
-    assert not any(c["method"] == "POST" for c in session.calls)
+    assert "POST" not in methods(session)
 
 
-def test_post_summary():
-    tools, _, session = make({("POST", f"/repos/{REPO}/issues/7/comments"): Resp(201, {"id": 9, "html_url": "u"})})
+def test_same_review_comment_is_posted_once():
+    """Second call (or a re-run of the agent) finds the marker and doesn't post again."""
+    posted = []
+
+    def post(headers, kw):
+        posted.append(kw["json"])
+        return Resp(201, {"id": 55, "html_url": "https://c/55"})
+
+    def listing(headers, kw):
+        return Resp(200, [{"id": 55, "html_url": "https://c/55", "body": b["body"]} for b in posted])
+
+    routes = dict(BASE_ROUTES)
+    routes[("POST", f"/repos/{REPO}/pulls/7/comments")] = post
+    routes[("GET", f"/repos/{REPO}/pulls/7/comments")] = listing
+    tools, _, _ = make(routes)
+    args = {"path": "app.py", "line": 2, "body": "unused import"}
+    first, second = tools["post_review_comment"].run(args), tools["post_review_comment"].run(args)
+    assert first.data == {"comment_id": 55, "url": "https://c/55"}
+    assert second.data == {"comment_id": 55, "url": "https://c/55", "duplicate": True}
+    assert len(posted) == 1
+    other = tools["post_review_comment"].run({**args, "body": "different"})
+    assert other.ok and "duplicate" not in other.data and len(posted) == 2
+
+
+def test_comment_post_that_timed_out_but_landed_is_not_duplicated():
+    """POST times out after GitHub stored the comment; the retry finds it via the marker."""
+    stored = []
+
+    def post(headers, kw):
+        stored.append({"id": 77, "html_url": "https://c/77", "body": kw["json"]["body"]})
+        raise requests.ReadTimeout("read timed out")
+
+    routes = dict(BASE_ROUTES)
+    routes[("POST", f"/repos/{REPO}/pulls/7/comments")] = post
+    routes[("GET", f"/repos/{REPO}/pulls/7/comments")] = lambda h, kw: Resp(200, list(stored))
+    tools, backend, session = make(routes)
+    res = tools["post_review_comment"].run({"path": "app.py", "line": 2, "body": "unused import"})
+    assert res.ok and res.data == {"comment_id": 77, "url": "https://c/77", "duplicate": True}
+    assert methods(session).count("POST") == 1
+    assert len(backend.fake_clock.sleeps) == 1
+
+
+def test_comment_retries_after_server_error():
+    attempts = []
+
+    def post(headers, kw):
+        attempts.append(1)
+        if len(attempts) < 3:
+            return Resp(502, {"message": "Bad Gateway"})
+        return Resp(201, {"id": 5, "html_url": "u"})
+
+    routes = dict(BASE_ROUTES)
+    routes[("POST", f"/repos/{REPO}/pulls/7/comments")] = post
+    tools, backend, _ = make(routes)
+    res = tools["post_review_comment"].run({"path": "app.py", "line": 2, "body": "x"})
+    assert res.ok and len(attempts) == 3
+    assert len(backend.fake_clock.sleeps) == 2
+    assert backend.fake_clock.sleeps[1] > backend.fake_clock.sleeps[0] * 0.9   # backoff grows
+
+
+def test_post_summary_creates_then_edits_in_place():
+    stored = []
+
+    def post(headers, kw):
+        stored.append({"id": 9, "html_url": "u", "body": kw["json"]["body"]})
+        return Resp(201, stored[-1])
+
+    def patch(headers, kw):
+        stored[0]["body"] = kw["json"]["body"]
+        return Resp(200, stored[0])
+
+    tools, _, session = make({
+        ("POST", f"/repos/{REPO}/issues/7/comments"): post,
+        ("GET", f"/repos/{REPO}/issues/7/comments"): lambda h, kw: Resp(200, [
+            {"id": 1, "body": "a human comment"}, *stored]),
+        ("PATCH", f"/repos/{REPO}/issues/comments/9"): patch,
+    })
     assert tools["post_summary"].run({"body": "Low risk"}).data == {"comment_id": 9, "url": "u"}
-    assert session.calls[-1]["json"] == {"body": "Low risk"}
+    assert stored[0]["body"] == "Low risk\n\n<!-- agw:summary -->"
+    assert tools["post_summary"].run({"body": "Low risk"}).data["unchanged"] is True
+    assert tools["post_summary"].run({"body": "High risk"}).data["updated"] is True
+    assert len(stored) == 1 and stored[0]["body"].startswith("High risk")
+    assert methods(session).count("POST") == 1 and methods(session).count("PATCH") == 1
 
 
 def test_push_fix_commits_to_pr_branch_and_advances_head():
@@ -255,7 +367,6 @@ def test_push_fix_commits_to_pr_branch_and_advances_head():
     assert base64.b64decode(put["content"]).decode() == new
     assert backend.head_sha == "b" * 40
     # later comments attach to the new head commit
-    backend.session.routes[("GET", f"/repos/{REPO}/pulls/7")] = pr_route()
     tools["post_review_comment"].run({"path": "app.py", "line": 1, "body": "x"})
     assert session.calls[-1]["json"]["commit_id"] == "b" * 40
 
@@ -264,7 +375,28 @@ def test_push_fix_same_content_is_a_no_op():
     tools, _, session = make(dict(BASE_ROUTES))
     res = tools["push_fix"].run({"path": "app.py", "new_content": APP, "message": "m"})
     assert res.ok and res.data["unchanged"] is True
-    assert not any(c["method"] == "PUT" for c in session.calls)
+    assert "PUT" not in methods(session)
+
+
+def test_push_fix_lost_response_is_recovered_not_repeated():
+    """PUT lands on GitHub but the response is lost; the retry sees our commit and stops."""
+    new = "import sys\nprint(sys.argv)\n"
+    state = {"head": SHA, "content": APP}
+
+    def put(headers, kw):
+        state["head"], state["content"] = "d" * 40, new
+        raise requests.ConnectionError("connection reset")
+
+    routes = {
+        ("GET", f"/repos/{REPO}/pulls/7"): lambda h, kw: pr_route(pr_json(
+            head={"ref": HEAD, "sha": state["head"], "repo": {"full_name": REPO}}))(h, kw),
+        ("GET", f"/repos/{REPO}/contents/app.py"): lambda h, kw: contents(state["content"]),
+        ("PUT", f"/repos/{REPO}/contents/app.py"): put,
+    }
+    tools, backend, session = make(routes)
+    res = tools["push_fix"].run({"path": "app.py", "new_content": new, "message": "m"})
+    assert res.ok and res.data == {"sha": "d" * 40, "branch": HEAD}
+    assert methods(session).count("PUT") == 1 and backend.head_sha == "d" * 40
 
 
 @pytest.mark.parametrize("pr,msg", [
@@ -279,7 +411,16 @@ def test_push_fix_refusals(pr, msg):
     tools, _, session = make(routes)
     res = tools["push_fix"].run({"path": "app.py", "new_content": "x", "message": "m"})
     assert not res.ok and msg in res.error
-    assert not any(c["method"] == "PUT" for c in session.calls)
+    assert "PUT" not in methods(session)
+
+
+def test_push_fix_conflict_is_not_retried():
+    routes = dict(BASE_ROUTES)
+    routes[("PUT", f"/repos/{REPO}/contents/app.py")] = Resp(409, {"message": "app.py does not match blob1"})
+    tools, backend, session = make(routes)
+    res = tools["push_fix"].run({"path": "app.py", "new_content": "x", "message": "m"})
+    assert not res.ok and "HTTP 409" in res.error
+    assert methods(session).count("PUT") == 1 and backend.fake_clock.sleeps == []
 
 
 @pytest.mark.parametrize("branch", ["master", "main"])
@@ -288,10 +429,63 @@ def test_push_fix_never_targets_protected_branches(branch):
     pr = pr_json(head={"ref": branch, "sha": SHA, "repo": {"full_name": REPO}},
                  base={"ref": "develop", "repo": {"full_name": REPO, "default_branch": "develop"}})
     session = FakeSession({("GET", f"/repos/{REPO}/pulls/7"): pr_route(pr)})
-    tools = {t.name: t for t in make_tools(GitHubBackend(event, token="tok", session=session))}
+    tools = {t.name: t for t in make_tools(backend_for(session, event=event))}
     res = tools["push_fix"].run({"path": "app.py", "new_content": "x", "message": "m"})
     assert not res.ok and "refusing to push" in res.error
-    assert all(c["method"] == "GET" for c in session.calls)
+    assert set(methods(session)) == {"GET"}
+
+
+# ---- retries on reads ----
+
+def flaky(*responses):
+    """A route that returns each response in turn, then repeats the last one."""
+    seq = list(responses)
+
+    def route(headers, kw):
+        r = seq.pop(0) if len(seq) > 1 else seq[0]
+        if isinstance(r, Exception):
+            raise r
+        return r
+    return route
+
+
+def test_reads_retry_network_errors_and_5xx():
+    tools, backend, session = make({("GET", f"/repos/{REPO}/contents/app.py"): flaky(
+        requests.ConnectionError("reset"), Resp(503, {"message": "busy"}), contents(APP))})
+    res = tools["get_file"].run({"path": "app.py"})
+    assert res.ok and res.data["content"] == APP
+    assert len(session.calls) == 3 and len(backend.fake_clock.sleeps) == 2
+
+
+def test_reads_honour_retry_after():
+    tools, backend, _ = make({("GET", f"/repos/{REPO}/contents/app.py"): flaky(
+        Resp(429, {"message": "slow down"}, headers={"retry-after": "7"}), contents(APP))})
+    assert tools["get_file"].run({"path": "app.py"}).ok
+    assert backend.fake_clock.sleeps == [7.0]
+
+
+def test_reads_give_up_after_max_attempts():
+    tools, backend, session = make({("GET", f"/repos/{REPO}/contents/app.py"): Resp(500, {"message": "boom"})})
+    res = tools["get_file"].run({"path": "app.py"})
+    assert not res.ok and "gave up after 4 attempts" in res.error
+    assert len(session.calls) == 4
+
+
+def test_long_rate_limit_wait_fails_fast():
+    import time as _time
+    reset = str(int(_time.time()) + 3000)
+    tools, backend, session = make({("GET", f"/repos/{REPO}/contents/app.py"): Resp(
+        403, {"message": "API rate limit exceeded"}, headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": reset})})
+    res = tools["get_file"].run({"path": "app.py"})
+    assert not res.ok and "rate limit" in res.error and "not waiting that long" in res.error
+    assert len(session.calls) == 1 and backend.fake_clock.sleeps == []
+
+
+@pytest.mark.parametrize("status", [401, 404, 422])
+def test_permanent_errors_are_not_retried(status):
+    tools, backend, session = make({("GET", f"/repos/{REPO}/contents/app.py"): Resp(status, {"message": "no"})})
+    assert not tools["get_file"].run({"path": "app.py"}).ok
+    assert len(session.calls) == 1 and backend.fake_clock.sleeps == []
 
 
 # ---- error mapping ----
@@ -313,7 +507,7 @@ def test_network_errors_become_tool_errors():
     class Down(FakeSession):
         def request(self, *a, **kw):
             raise requests.ConnectionError("no route to host")
-    tools = {t.name: t for t in make_tools(GitHubBackend(EVENT, token="tok", session=Down({})))}
+    tools = {t.name: t for t in make_tools(backend_for(Down({})))}
     res = tools["get_pr_diff"].run({})
     assert not res.ok and "ConnectionError" in res.error
 

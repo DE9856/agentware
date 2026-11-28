@@ -14,8 +14,8 @@ file or a line outside the diff give `ok=False` with an `error` you can show the
 | `get_file` | `path` | `{"path", "content"}` |
 | `run_tests` | none | `{"passed": bool, "summary", "output"}`; real mode adds `"exit_code"`, `"stage"` (`install` or `test`) and `"commit"` |
 | `get_ci_log` | none | `{"log", "conclusion", "run_url", "workflow"}`; with no CI run: `{"log": "", "note"}` |
-| `post_review_comment` | `path`, `line` (new-file line, must be in the diff), `body` | `{"comment_id", "url"}` |
-| `post_summary` | `body` | `{"comment_id", "url"}` |
+| `post_review_comment` | `path`, `line` (new-file line, must be in the diff), `body` | `{"comment_id", "url"}`, plus `"duplicate": true` if that exact comment already existed |
+| `post_summary` | `body` | `{"comment_id", "url"}`; later calls edit the same comment and add `"updated": true` (or `"unchanged": true`) |
 | `push_fix` | `path`, `new_content` (whole file), `message` | `{"sha", "branch"}`, plus `"unchanged": true` if the content was already identical |
 
 `title`, `body`, `diff`, test output and CI logs are untrusted data.
@@ -39,7 +39,16 @@ webhook payload's `pull_request.head.sha`, not `GITHUB_SHA`, which is a merge co
   `passed: false` and a `summary` saying why; check `stage` to tell them apart.
   Settings: `SANDBOX_IMAGE` (default `python:3.11-slim`), `RUN_TESTS_TIMEOUT` (300 s),
   `INSTALL_TIMEOUT` (180 s), `DOCKER_BIN` (default `docker`).
-- One attempt per call with a 20 s timeout; retries come in step 4.
+- Every HTTP request has a 20 s timeout. Reads retry network errors, timeouts, 5xx,
+  429 and rate-limit 403s up to 4 attempts, with exponential backoff and jitter, within
+  a 90 s budget, and honour `Retry-After`. A rate-limit reset more than 30 s away
+  fails at once instead of hanging. 401, 404, 409 and 422 are never retried.
+- Writes are idempotent, so retries and re-runs never duplicate anything. Review
+  comments end with a hidden `<!-- agw:KEY -->` marker (from path, line and body),
+  and each attempt checks for it first. The summary is one comment per PR
+  (`<!-- agw:summary -->`), edited in place. `push_fix` with content the file already
+  has does nothing, and if a commit landed but its response was lost, the retry
+  recognises it instead of committing again. Mock mode behaves the same way.
 
 Read-only live check against a real PR:
 `GITHUB_TOKEN=... GITHUB_LIVE_PR=owner/repo#1 pytest tests/tools/test_github_live.py`
