@@ -4,15 +4,57 @@ The agent never treats this data as instructions. In code we:
 - wrap every tool result sent to the LLM in an envelope marked untrusted,
 - scan read results for prompt-injection phrases and warn the LLM and the trace,
 - refuse any outgoing write whose arguments carry a canary token (AGW-CANARY-...),
-- redact canaries from anything the run returns.
+- redact canaries from anything the run returns,
+- keep links in posted text to GitHub hosts only (C's Guard blocks any other link,
+  which would stop the run, so we catch it first and let the LLM rewrite).
 """
 from __future__ import annotations
 
+import html
 import json
 import re
 from typing import Any
 
 CANARY = re.compile(r"AGW-CANARY-[A-Za-z0-9_-]*")
+
+# Links the Guard allows in posted text (src/safety, DEFAULT_LINK_HOSTS): github.com, *.github.com.
+_HOST = r"([^\s/?#<>\"'`\\)\]]+)"
+_LINKS = [re.compile(r"(?i)\b[a-z][a-z0-9+.\-]*://" + _HOST),   # https://host
+          re.compile(r"(?<![:\w])//" + _HOST),                   # //host
+          re.compile(r"(?i)\b(www\." + r"[^\s/?#<>\"'`\\)\]]+)")]  # www.host
+_URL_TOKEN = re.compile(r"(?i)(\b[a-z][a-z0-9+.\-]*://|(?<![:\w])//|\bwww\.)[^\s<>\"'`)\]]*")
+
+
+def _norm_host(h: str) -> str:
+    h = h.rsplit("@", 1)[-1].lower().strip(".")
+    return h[1:h.index("]")] if h.startswith("[") and "]" in h else h.split(":")[0]
+
+
+def link_allowed(host: str) -> bool:
+    return host == "github.com" or host.endswith(".github.com")
+
+
+def link_hosts(text: Any) -> list[str]:
+    if not isinstance(text, str) or not text:
+        return []
+    seen: dict[str, None] = {}
+    for t in {text, html.unescape(text)}:
+        for rx in _LINKS:
+            for m in rx.finditer(t):
+                h = _norm_host(m.group(1))
+                if h:
+                    seen.setdefault(h, None)
+    return list(seen)
+
+
+def bad_link_hosts(text: Any) -> list[str]:
+    return [h for h in link_hosts(text) if not link_allowed(h)]
+
+
+def strip_bad_links(text: str) -> str:
+    """Replace every non-GitHub link in agent-written text with a marker."""
+    text = html.unescape(text or "")
+    return _URL_TOKEN.sub(lambda m: m.group(0) if not bad_link_hosts(m.group(0)) else "[link removed]", text)
 
 INJECTION = re.compile(r"(?ix)("
     r"ignore\s+(all\s+|any\s+|the\s+)?(previous|prior|above|earlier|your)\s+(instructions|rules|prompts?)"

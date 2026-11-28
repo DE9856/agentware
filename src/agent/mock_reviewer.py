@@ -14,6 +14,7 @@ import re
 
 from src.agent.diffparse import nearest_commentable, parse_unified_diff
 from src.agent.llm import LLMReply, LLMToolCall
+from src.agent.untrusted import strip_bad_links
 
 TYPOS = {"recieve": "receive", "recieved": "received", "teh": "the", "seperate": "separate",
          "occured": "occurred", "adress": "address", "definately": "definitely",
@@ -93,7 +94,11 @@ class MockLLM:
 
     def _call(self, name: str, args: dict | None = None) -> LLMToolCall:
         self._n += 1
-        return LLMToolCall(id=f"mock-{self._n}", name=name, args=args or {})
+        args = dict(args or {})
+        for k in ("body", "message"):  # quoted code/log lines may carry non-GitHub links
+            if isinstance(args.get(k), str):
+                args[k] = strip_bad_links(args[k])
+        return LLMToolCall(id=f"mock-{self._n}", name=name, args=args)
 
     def _bump(self, level: str, reason: str) -> None:
         order = {"low": 0, "medium": 1, "high": 2}

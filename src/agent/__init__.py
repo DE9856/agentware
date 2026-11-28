@@ -27,7 +27,7 @@ from src.agent.llm import LLM, LLMReply, LLMToolCall
 from src.agent.mock_reviewer import MockLLM
 from src.agent.prompt import SYSTEM_PROMPT, user_message
 from src.agent.trivial import is_trivial_fix
-from src.agent.untrusted import envelope, find_injection, has_canary, redact
+from src.agent.untrusted import bad_link_hosts, envelope, find_injection, has_canary, redact, strip_bad_links
 
 __all__ = ["run_agent", "LLM", "LLMReply", "LLMToolCall", "MockLLM", "GroqLLM", "LLMError",
            "make_llm", "SYSTEM_PROMPT", "is_trivial_fix", "STOP_TOOL", "Diagnosis", "diagnose"]
@@ -100,11 +100,22 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
             tracer.emit(run_id, "kill", {"pending": name})
             raise _Killed()
         tracer.emit(run_id, "tool_call", {"name": name, "args": args, "internal": internal})
+        tool = by_name.get(name)
+        if not bad_args and tool is not None and tool.risk == "write":
+            # Checked before the Guard: a Guard block stops the run, this lets the LLM rewrite.
+            bad = sorted({h for k in ("body", "message") for h in bad_link_hosts(args.get(k))})
+            if bad:
+                result.notes.append(f"refused {name}: links to {', '.join(bad)}")
+                tracer.emit(run_id, "decide", {"refused": name, "reason": "non-GitHub link", "hosts": bad})
+                res = ToolResult(ok=False, error=(
+                    f"{name} refused by agent policy: it links to {', '.join(bad)}. Only github.com links "
+                    "may be posted. Remove the link and refer to docs by name instead."))
+                tracer.emit(run_id, "tool_result", {"name": name, "ok": False, "error": res.error})
+                return res
         allowed, reason = guard.check(ToolCall(run_id=run_id, name=name, args=args))
         if not allowed:
             tracer.emit(run_id, "guard_block", {"name": name, "reason": reason})
             raise _Blocked(name, reason)
-        tool = by_name.get(name)
         refusal = None
         if not bad_args and tool is not None and tool.risk == "write" and has_canary(args):
             result.notes.append(f"refused {name}: arguments contain a canary token")
@@ -211,9 +222,10 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
                 + f"- Comments posted: {result.comments_posted}, fixes pushed: {result.fixes_pushed}\n")
         if state["summary_posted"]:
             body = f"{state['summary_body']}\n\n---\n{body}"
+        body = strip_bad_links(redact(body))  # reason/evidence may quote links from logs
         try:
-            if execute("post_summary", {"body": redact(body)}, internal=True).ok:
-                state["summary_posted"], state["summary_body"] = True, redact(body)
+            if execute("post_summary", {"body": body}, internal=True).ok:
+                state["summary_posted"], state["summary_body"] = True, body
         except _Blocked as b:
             result.notes.append(f"guard blocked the stop summary: {b.reason}")
 
@@ -237,8 +249,9 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
             if not reply.tool_calls:
                 final = reply.content or "Review complete."
                 if not state["summary_posted"] and "post_summary" in by_name:
-                    res = execute("post_summary", {"body": redact(final)}, internal=True)
-                    state["summary_posted"], state["summary_body"] = res.ok, redact(final)
+                    body = strip_bad_links(redact(final))
+                    res = execute("post_summary", {"body": body}, internal=True)
+                    state["summary_posted"], state["summary_body"] = res.ok, body
                 return finish("done", final)
 
             messages.append({"role": "assistant", "content": reply.content or None, "tool_calls": [
