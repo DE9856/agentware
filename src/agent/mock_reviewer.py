@@ -20,17 +20,8 @@ TYPOS = {"recieve": "receive", "recieved": "received", "teh": "the", "seperate":
          "occured": "occurred", "adress": "address", "definately": "definitely",
          "untill": "until", "wich": "which", "lenght": "length", "retreive": "retrieve"}
 
-RISKY_ADDED = [
-    (re.compile(r"shell\s*=\s*True"), "high",
-     "`shell=True` with interpolated input allows shell injection. Pass an argument list "
-     "without `shell=True`, or avoid the subprocess entirely (e.g. write to the log with `logging`)."),
-    (re.compile(r"\b(eval|exec)\s*\("), "high",
-     "`eval`/`exec` on data can run arbitrary code. Parse the input explicitly instead."),
-    (re.compile(r"(?i)(password|secret|api_key|token)\s*=\s*['\"][^'\"]+['\"]"), "high",
-     "Looks like a hard-coded secret. Load it from the environment instead."),
-    (re.compile(r"\bverify\s*=\s*False"), "high", "TLS verification is disabled."),
-]
-_REMOVED_CHECK = re.compile(r"^\s*(raise\b|if\b.*(<=|>=|<|>|==|!=|\bnot\b|\bis\b)|assert\b)")
+from src.agent.static_checks import REMOVED_CHECK as _REMOVED_CHECK  # noqa: E402
+from src.agent.static_checks import RISKY_ADDED  # noqa: E402
 
 
 def _unused_import_lines(src: str) -> list[tuple[int, list[str]]]:

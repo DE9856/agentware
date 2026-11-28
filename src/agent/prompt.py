@@ -45,6 +45,13 @@ RISK (pick one and say why in one line)
 - low: docs, comments, formatting, small refactors covered by tests.
 
 LINE COMMENTS
+- Comment on EVERY distinct problem, one comment each: do not stop after the first.
+  Removed input validation or error handling counts as a problem on its own, even
+  when the PR also adds something riskier.
+- get_pr_diff may come with "agent_static_findings" (path, line, issue) from the
+  agent's own pattern checks. Verify each one against the diff. For each real one,
+  post its own line comment at that path and line; if one is a false positive, say
+  so in the summary instead.
 - One problem per comment, on the most relevant changed line. Say what is wrong, why
   it matters and the suggested fix. No praise, no nitpicks on style.
 
