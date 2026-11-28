@@ -15,12 +15,14 @@ class LLMToolCall:
     id: str
     name: str
     args: dict
+    error: str | None = None  # set when the LLM sent unparseable arguments
 
 
 @dataclass
 class LLMReply:
     content: str = ""
     tool_calls: list[LLMToolCall] = field(default_factory=list)
+    tokens_used: int = 0
 
 
 class LLM(Protocol):

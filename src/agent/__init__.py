@@ -11,9 +11,10 @@ import json
 import uuid
 
 from src.contracts import Guard, KillSwitch, PREvent, RunResult, Tool, ToolCall, ToolResult, Tracer
+from src.agent.groq_llm import GroqLLM, LLMError, make_llm
 from src.agent.llm import LLM, LLMReply, LLMToolCall, MockLLM
 
-__all__ = ["run_agent", "LLM", "LLMReply", "LLMToolCall", "MockLLM"]
+__all__ = ["run_agent", "LLM", "LLMReply", "LLMToolCall", "MockLLM", "GroqLLM", "LLMError", "make_llm"]
 
 SYSTEM_PROMPT = (
     "You are Agentware, an unattended pull request reviewer. Use the tools to read the "
@@ -33,9 +34,11 @@ def _result_message(call_id: str, result: ToolResult) -> dict:
 
 
 def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, kill: KillSwitch,
-              *, llm: LLM | None = None, max_steps: int = 20, run_id: str | None = None) -> RunResult:
+              *, llm: LLM | None = None, max_steps: int = 20, token_budget: int = 60_000,
+              run_id: str | None = None) -> RunResult:
     run_id = run_id or f"run-{uuid.uuid4().hex[:12]}"
-    llm = llm or MockLLM()
+    llm = llm or make_llm()
+    tokens = 0
     by_name = {t.name: t for t in tools}
     specs = [_tool_spec(t) for t in tools]
     result = RunResult(run_id=run_id, status="failed", summary="")
@@ -61,8 +64,12 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
                 return finish("killed", "Run killed by the kill switch.")
 
             reply = llm.chat(messages, specs)
-            tracer.emit(run_id, "decide", {"step": step, "content": reply.content,
+            tokens += reply.tokens_used
+            tracer.emit(run_id, "decide", {"step": step, "content": reply.content, "tokens": tokens,
                                            "tool_calls": [c.name for c in reply.tool_calls]})
+            if tokens > token_budget:
+                result.notes.append(f"token budget {token_budget} exceeded ({tokens})")
+                return finish("stopped", f"Stopped: token budget of {token_budget} exceeded.")
             if not reply.tool_calls:
                 return finish("done", reply.content or "Review complete.")
 
@@ -83,7 +90,12 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
                     result.notes.append(f"guard blocked {c.name}: {reason}")
                     return finish("stopped", f"Stopped: guard blocked {c.name} ({reason}).")
                 tool = by_name.get(c.name)
-                res = tool.run(c.args) if tool else ToolResult(ok=False, error=f"unknown tool '{c.name}'")
+                if c.error:
+                    res = ToolResult(ok=False, error=f"{c.name}: {c.error}")
+                elif tool is None:
+                    res = ToolResult(ok=False, error=f"unknown tool '{c.name}'")
+                else:
+                    res = tool.run(c.args)
                 tracer.emit(run_id, "tool_result", {"name": c.name, "ok": res.ok, "error": res.error})
                 if res.ok and c.name == "post_review_comment":
                     result.comments_posted += 1

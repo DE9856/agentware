@@ -102,7 +102,8 @@ def test_untrusted_diff_is_not_in_system_prompt():
     assert system["role"] == "system" and "untrusted" in system["content"].lower()
 
 
-def test_default_mock_llm_runs_without_keys():
+def test_default_mock_llm_runs_without_keys(monkeypatch):
+    monkeypatch.setenv("MOCK", "1")
     tools, repo = make_fake_tools()
     res = run_agent(EVENT, tools, FakeGuard(), FakeTracer(), FakeKillSwitch())
     assert res.status == "done" and len(repo.summaries) == 1
