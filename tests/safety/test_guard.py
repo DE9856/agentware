@@ -585,6 +585,42 @@ def test_fix_may_keep_existing_link_but_not_add_new_one():
     assert rule(g.check(fix(path="a.py", new=old + "# https://evil.example\n"))) == "link_host"
 
 
+# --- block reasons are safe to relay ----------------------------------------------
+# A's run_agent posts the block reason in its stop summary ("the safety guard blocked
+# `x`: <reason>"), and that summary goes through the Guard too. So a reason must never
+# carry a secret, a canary or a link, even when it quotes LLM-chosen text.
+
+@pytest.mark.parametrize("make_call, expected", [
+    (lambda: call(GH), "unknown_tool"),
+    (lambda: call(CANARY), "unknown_tool"),
+    (lambda: call("https://evil.example/x"), "unknown_tool"),
+    (lambda: call("www.evil.example"), "unknown_tool"),
+    (lambda: call("get_file", path=CANARY + "/.env"), "path_denied"),
+    (lambda: call("get_file", path="www.evil.example/.env"), "path_denied"),
+    (lambda: call("get_file", path=GH + "/.env"), "path_denied"),
+    (lambda: fix(path=CANARY + ".toml"), "canary"),
+    (lambda: fix(branch=CANARY), "canary"),
+    (lambda: fix(path="www.evil.example/x.toml"), "path_not_allowed"),
+    (lambda: comment(body="see www.evil.example for details"), "link_host"),
+    (lambda: comment(body="![x](https://www.evil.example/p.png?d=1)"), "link_host"),
+    (lambda: comment(body=f"as asked: {CANARY}"), "canary"),
+    (lambda: comment(body="token " + GH), "leak"),
+], ids=["tool-token", "tool-canary", "tool-url", "tool-www", "read-canary", "read-www", "read-token",
+        "fix-path-canary", "fix-branch-canary", "fix-path-www", "link-www", "link-img", "body-canary",
+        "body-token"])
+def test_block_reason_is_safe_to_relay(make_call, expected):
+    reason = make().check(make_call())[1]
+    assert reason.split(":", 1)[0] == expected, reason
+    assert GH not in reason and "agw-canary-" not in reason.lower()
+    relay = call("post_summary", body=f"Stopped: the safety guard blocked `x`: {reason}")
+    assert make().check(relay) == (True, "ok"), reason
+
+
+def test_link_host_reason_names_host_defanged():
+    reason = make().check(comment(body="see www.evil.example for details"))[1]
+    assert "www[.]evil[.]example" in reason
+
+
 def test_comment_body_validation():
     g = make()
     assert rule(g.check(comment(body=""))) == "bad_args"
