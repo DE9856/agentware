@@ -108,7 +108,12 @@ class MockBackend:
 
     def run_tests(self) -> dict:
         t = self.fixture.get("tests", {})
-        return {"passed": bool(t.get("passed", True)), "summary": t.get("summary", ""), "output": t.get("output", "")}
+        passed = bool(t.get("passed", True))
+        # Same fields as the real sandbox. A fixture can set "stage": "install" to
+        # simulate dependencies failing to install (not the PR's fault).
+        return {"passed": passed, "summary": t.get("summary", ""), "output": t.get("output", ""),
+                "exit_code": t.get("exit_code", 0 if passed else 1), "stage": t.get("stage", "test"),
+                "commit": self.pr.get("head_sha", "")}
 
     def get_ci_log(self) -> dict:
         return {"log": self.fixture.get("ci_log", "")}
