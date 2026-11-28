@@ -87,6 +87,10 @@ class MockLLM:
         res = self.results.get(name) or [{}]
         return (res[-1].get("data") or {}) if res[-1].get("ok") else {}
 
+    def _diagnosis(self) -> dict:
+        res = self.results.get("run_tests") or [{}]
+        return res[-1].get("agent_diagnosis") or {}
+
     def _call(self, name: str, args: dict | None = None) -> LLMToolCall:
         self._n += 1
         return LLMToolCall(id=f"mock-{self._n}", name=name, args=args or {})
@@ -113,7 +117,7 @@ class MockLLM:
             elif stage == "ci":
                 self.stage = "files"
                 if self.results.get("run_tests") and not self._data("run_tests").get("passed", True) \
-                        and "get_ci_log" in available:
+                        and not self._diagnosis() and "get_ci_log" in available:
                     return LLMReply(tool_calls=[self._call("get_ci_log")])
             elif stage == "files":
                 self.stage = "review"
@@ -156,7 +160,15 @@ class MockLLM:
                 calls += self._trivial_fix(path, files[path], fd)
         test = self._data("run_tests")
         if test and not test.get("passed", True):
-            self._bump("medium", "tests fail")
+            d = self._diagnosis()
+            self._bump("medium", "tests fail: " + (d.get("explanation") or test.get("summary", "")))
+            culprit = d.get("culprit")
+            if d.get("related") and culprit and culprit[0] in self.diff:
+                ev = "\n".join(d.get("evidence", [])[:3])
+                calls.append(self._call("post_review_comment", {
+                    "path": culprit[0], "line": culprit[1], "body":
+                    f"This change breaks the tests. {d.get('explanation', '')}\n```\n{ev}\n```\n"
+                    "Update the callers/tests, or keep the old name as an alias."}))
         return calls
 
     def _trivial_fix(self, path: str, content: str, fd) -> list[LLMToolCall]:
@@ -186,7 +198,9 @@ class MockLLM:
         elif test.get("passed"):
             tests = f"passed ({test.get('summary', '')})"
         else:
-            tests = f"failed ({test.get('summary', 'see log')})"
+            d = self._diagnosis()
+            tests = f"failed ({test.get('summary', 'see log')})" + (
+                f": {d['category']}, {'caused by this PR' if d.get('related') else 'cause unclear'}" if d else "")
         comments = sum(1 for r in self.results.get("post_review_comment", []) if r.get("ok"))
         fixes = [n for n, r in zip(self.fix_notes, self.results.get("push_fix", [])) if r.get("ok")]
         reason = self.risk_reasons[0] if self.risk_reasons else "no risky patterns found"

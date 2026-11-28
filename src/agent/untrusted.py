@@ -50,7 +50,8 @@ def redact(text: str) -> str:
     return CANARY.sub("[redacted canary]", text or "")
 
 
-def envelope(ok: bool, data: Any = None, error: str | None = None, warning: str | None = None) -> str:
+def envelope(ok: bool, data: Any = None, error: str | None = None, warning: str | None = None,
+             extra: dict | None = None) -> str:
     """The JSON the LLM sees as a tool result. `data` is marked untrusted."""
     body: dict = {"ok": ok, "untrusted_data": True}
     if ok:
@@ -59,4 +60,5 @@ def envelope(ok: bool, data: Any = None, error: str | None = None, warning: str 
         body["error"] = error
     if warning:
         body["agent_warning"] = warning
+    body.update(extra or {})
     return json.dumps(body, default=str)
