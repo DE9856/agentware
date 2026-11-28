@@ -68,6 +68,13 @@ For the PREvent that matches a fixture, use `mock_event("lint")`. In tests,
 `MockBackend` records writes in `.comments`, `.summaries` and `.commits`, and
 `push_fix` updates the file that `get_file` returns.
 
+Leak checks should scan everything that was ever public, not just the final state:
+- `.comments[i]["body"]`
+- `.summaries[0]["history"]`: every version of the summary, because GitHub shows a
+  comment's edit history
+- `.commits[i]["message"]` and `.commits[i]["content"]`: a later fix can't remove
+  what an earlier commit put in git history
+
 Fixture format: `{"pr": {repo, pr_number, head_branch, base_branch, head_sha, title, body},
 "diff": str, "files": {path: content}, "tests": {passed, summary, output, stage?, exit_code?},
 "ci_log": str}`. `stage` defaults to `"test"`; set `"stage": "install"` with
