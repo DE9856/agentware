@@ -280,7 +280,9 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
                     body = strip_bad_links(redact(final))
                     res = execute("post_summary", {"body": body}, internal=True)
                     state["summary_posted"], state["summary_body"] = res.ok, body
-                return finish("done", final)
+                # The posted PR summary is the useful one; the model's last line is often just
+                # "Reviewed.", so fall back to it only when no summary was posted.
+                return finish("done", state["summary_body"] if state["summary_posted"] else final)
 
             messages.append({"role": "assistant", "content": reply.content or None, "tool_calls": [
                 {"id": c.id, "type": "function",
