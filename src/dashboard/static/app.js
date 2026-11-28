@@ -6,7 +6,24 @@
 (function () {
   const $ = (id) => document.getElementById(id);
   const log = $("log"), runSel = $("run"), conn = $("conn"), banner = $("banner");
-  const state = { run: null, offset: 0, pinned: false, busy: false, armed: null, armTimer: null };
+  const state = { run: null, offset: 0, pinned: false, busy: false, armed: null, armTimer: null,
+                  mode: null, replayOf: "" };
+
+  // Replay mode (python -m src.dashboard --trace ...): no Kill controls, no
+  // kill-flag banner, a "REPLAY of <file>" badge instead of "live".
+  function setMode(data) {
+    if (state.mode) return;
+    state.mode = data.mode === "replay" ? "replay" : "live";
+    state.replayOf = String(data.replay_of || "");
+    if (state.mode === "replay") {
+      $("controls").hidden = true;
+      banner.hidden = true;
+      $("mode-sub").textContent = "replay";
+      document.title = "Agentware: replay of " + state.replayOf;
+    } else {
+      $("controls").hidden = false;
+    }
+  }
 
   async function getJSON(url, opts) {
     const r = await fetch(url, Object.assign({ cache: "no-store" }, opts || {}));
@@ -16,6 +33,11 @@
   }
 
   function setConn(ok, text) {
+    if (ok && state.mode === "replay") {
+      conn.textContent = "REPLAY of " + state.replayOf;
+      conn.className = "conn replay";
+      return;
+    }
     conn.textContent = text;
     conn.className = "conn " + (ok ? "live" : "down");
   }
@@ -35,7 +57,7 @@
   }
 
   function showKill(info, label) {
-    if (!info) { banner.hidden = true; banner.textContent = ""; return; }
+    if (!info || state.mode !== "live") { banner.hidden = true; banner.textContent = ""; return; }
     banner.hidden = false;
     banner.textContent = "KILLED " + label + "  (source: " + (info.source || "?") +
       ", by: " + (info.by || "?") + ")  " + (info.reason || "");
@@ -45,6 +67,7 @@
     let data;
     try { data = await getJSON("/api/runs"); }
     catch (e) { setConn(false, "server unreachable"); return; }
+    setMode(data);
     setConn(true, "live");
     const runs = data.runs || [];
     const ids = runs.map((r) => r.run_id);
@@ -64,7 +87,8 @@
     if (!runs.length && !empty) {
       const p = document.createElement("p");
       p.id = "empty"; p.className = "empty";
-      p.textContent = "No trace files yet in the traces folder.";
+      p.textContent = state.mode === "replay" ? "No runs in this trace."
+                                              : "No trace files yet in the traces folder.";
       log.replaceChildren(p);
     }
     const cur = runs.find((r) => r.run_id === state.run);
@@ -76,6 +100,7 @@
     if (!state.run || state.busy) return;
     state.busy = true;
     const run = state.run;
+    let more = false;
     try {
       const q = "/api/events?run=" + encodeURIComponent(run) + "&offset=" + state.offset;
       const data = await getJSON(q);
@@ -91,12 +116,14 @@
         if ($("follow").checked && atBottom) window.scrollTo(0, document.body.scrollHeight);
       }
       state.offset = data.offset;
+      more = data.more === true;
       setConn(true, "live");
     } catch (e) {
       setConn(false, "poll failed: " + e.message);
     } finally {
       state.busy = false;
     }
+    if (more) setTimeout(poll, 50);   // rows already due (e.g. --replay-speed 0): fetch the rest now
   }
 
   async function sendKill(runId) {
