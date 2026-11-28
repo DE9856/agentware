@@ -63,3 +63,5 @@ details pre { white-space: pre-wrap; word-break: break-all; color: #c4c9d6; max-
   word-break: break-word; }
 .ev.corrupt, .ev.type-other { border-left-color: var(--amber); }
 .hide-internal .ev.internal:not(.blocked) { display: none; }
+.conn.replay { color: #c4b5fd; border: 1px solid #a855f7; font-weight: 700; letter-spacing: .02em; }
+.controls[hidden], .banner[hidden] { display: none; }

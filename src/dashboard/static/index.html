@@ -9,14 +9,14 @@
 </head>
 <body>
 <header>
-  <h1>Agentware <span class="sub">live trace</span></h1>
+  <h1>Agentware <span class="sub" id="mode-sub">live trace</span></h1>
   <label>Run <select id="run"></select></label>
   <label class="check"><input type="checkbox" id="hide-internal"> hide agent-internal calls</label>
   <label class="check"><input type="checkbox" id="follow" checked> follow</label>
   <span id="conn" class="conn">connecting…</span>
 </header>
 
-<section class="controls">
+<section class="controls" id="controls" hidden>
   <input id="reason" type="text" maxlength="200" placeholder="kill reason (optional)">
   <button id="kill-run" type="button" class="kill">Kill this run</button>
   <button id="kill-all" type="button" class="kill all">Kill ALL runs</button>
