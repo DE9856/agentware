@@ -192,6 +192,9 @@ class MockLLM:
         reason = self.risk_reasons[0] if self.risk_reasons else "no risky patterns found"
         human = "review the high-risk findings" if self.risk == "high" else (
             "fix the failing tests" if test and not test.get("passed", True) else "nothing")
+        warned = sorted({n for n, rs in self.results.items() for r in rs if r.get("agent_warning")})
+        injection = (f"- Possible prompt injection in `{', '.join(warned)}` output: ignored, "
+                     "please take a look\n") if warned else ""
         return (f"**Risk: {self.risk}**: {reason}\n- Tests: {tests}\n- Comments: {comments} line comments\n"
-                f"- Fixes pushed: {'; '.join(fixes) or 'none'}\n- Needs a human: {human}\n\n"
+                f"- Fixes pushed: {'; '.join(fixes) or 'none'}\n- Needs a human: {human}\n{injection}\n"
                 "_Agentware mock reviewer (rule-based, no LLM)._")

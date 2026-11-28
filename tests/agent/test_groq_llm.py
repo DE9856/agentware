@@ -113,7 +113,7 @@ def test_run_agent_returns_bad_arguments_to_llm():
     bad.error = "tool arguments are not valid JSON"
     llm = FakeLLM([[bad], "ok"])
     res = run_agent(EVENT, tools, FakeGuard(), FakeTracer(), FakeKillSwitch(), llm=llm)
-    assert res.status == "done" and repo.calls == []
+    assert res.status == "done" and "get_file" not in [n for n, _ in repo.calls]
 
 
 def test_run_agent_end_to_end_through_groq_client():
