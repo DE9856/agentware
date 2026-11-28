@@ -114,3 +114,33 @@ def test_mock_reviewer_reports_broken_build():
     assert res.status == "done" and res.fixes_pushed == 0
     summary = b.summaries[0]["body"]
     assert "**Risk: medium**" in summary and "Tests: failed" in summary
+
+
+# --- static findings given to the LLM ---------------------------------------------------
+def test_static_findings_on_risky_cover_both_problems():
+    from src.agent.static_checks import static_findings
+    f = static_findings(load_fixture("risky")["diff"])
+    assert {(x["path"], x["line"]) for x in f} == {("payments/refund.py", 13), ("payments/refund.py", 11)}
+    assert any("shell" in x["issue"] for x in f) and any("validation" in x["issue"] for x in f)
+
+
+def test_static_findings_empty_for_clean_diffs():
+    from src.agent.static_checks import static_findings
+    assert static_findings(load_fixture("lint")["diff"]) == []
+    assert static_findings(load_fixture("broken_build")["diff"]) == []
+
+
+def test_agent_attaches_static_findings_to_diff_result():
+    import json
+    backend = MockBackend(load_fixture("risky"))
+    llm = FakeLLM([[call("get_pr_diff")], "done"])
+    tracer = FakeTracer()
+    run_agent(mock_event("risky"), make_tools(backend), FakeGuard(), tracer, FakeKillSwitch(), llm=llm)
+    msg = json.loads([m for m in llm.seen[1] if m["role"] == "tool"][0]["content"])
+    assert len(msg["agent_static_findings"]) == 2
+    assert any("static_findings" in p for _, t, p in tracer.events if t == "decide")
+
+
+def test_prompt_requires_a_comment_per_problem():
+    assert "Comment on EVERY distinct problem" in SYSTEM_PROMPT
+    assert "agent_static_findings" in SYSTEM_PROMPT

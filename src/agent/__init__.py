@@ -26,6 +26,7 @@ from src.agent.groq_llm import GroqLLM, LLMError, make_llm
 from src.agent.llm import LLM, LLMReply, LLMToolCall
 from src.agent.mock_reviewer import MockLLM
 from src.agent.prompt import SYSTEM_PROMPT, user_message
+from src.agent.static_checks import static_findings
 from src.agent.trivial import is_trivial_fix
 from src.agent.untrusted import RedactingTracer, bad_link_hosts, envelope, find_injection, has_canary, redact, strip_bad_links
 
@@ -196,6 +197,11 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
         extra: dict = {}
         if name == "get_pr_diff" and res.ok and isinstance(res.data, dict):
             state["diff"] = res.data.get("diff", "")
+            findings = static_findings(state["diff"])
+            if findings:
+                extra["agent_static_findings"] = findings
+                tracer.emit(run_id, "decide", {"static_findings": [
+                    {k: f[k] for k in ("path", "line", "severity")} for f in findings]})
         if res.ok:
             state["error_streak"] = 0
         else:
