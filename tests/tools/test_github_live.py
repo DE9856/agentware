@@ -1,6 +1,6 @@
 """Read-only check against a real PR. Skipped unless GITHUB_LIVE_PR=owner/repo#N is set.
 
-    GITHUB_TOKEN=... GITHUB_LIVE_PR=DE9856/agentware-sandbox#1 pytest tests/tools/test_github_live.py
+    GITHUB_TOKEN=... GITHUB_LIVE_PR=A-B-h-akeem/agentware-sandbox#1 pytest tests/tools/test_github_live.py
 """
 import os
 import re
