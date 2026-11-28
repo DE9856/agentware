@@ -76,7 +76,8 @@ def test_guard_block_stops_run_before_tool_runs():
 def test_kill_switch_before_first_step():
     res, repo, tracer, llm = run([[call("get_pr_diff")]], kill=FakeKillSwitch(kill_after=0))
     assert res.status == "killed" and repo.calls == [] and llm.seen == []
-    assert "kill" in tracer.types()
+    assert "kill" not in tracer.types()  # the kill switch writes that event, not the agent
+    assert tracer.events[-1][1] == "done" and tracer.events[-1][2]["status"] == "killed"
 
 
 def test_kill_switch_cancels_pending_calls():

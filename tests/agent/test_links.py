@@ -17,7 +17,9 @@ from tests.agent.fakes import EVENT, FakeGuard, FakeKillSwitch, FakeLLM, FakeRep
     ("visit www.example.org", ["www.example.org"]),
     ("https&#58;//evil.example", ["evil.example"]),
     ("https://user@evil.example:8080/a", ["evil.example"]),
-    ("https://docs.python.org/3/library/subprocess.html", ["docs.python.org"]),
+    ("https://docs.python.org/3/library/subprocess.html", []),
+    ("https://peps.python.org/pep-0008/ and https://pypi.org/project/x", ["pypi.org"]),
+    ("https://evil.python.org/x", ["evil.python.org"]),
     ("https://github.com/a/b/pull/1 and https://gist.github.com/x", []),
     ("https://github.com.evil.example/", ["github.com.evil.example"]),
     ("a // b and x//y and no links", []),
@@ -39,12 +41,12 @@ def test_link_in_comment_is_refused_before_guard_and_run_continues():
     tools, repo = make_fake_tools()
     guard = FakeGuard()
     llm = FakeLLM([[call("post_review_comment", {"path": "app/util.py", "line": 1,
-                                                 "body": "See https://docs.python.org/3/library/os.html"})],
+                                                 "body": "See https://blog.example/os-tips"})],
                    [call("post_review_comment", {"path": "app/util.py", "line": 1,
                                                  "body": "Unused import; see the os module docs."})], "done"])
     res = run_agent(EVENT, tools, guard, FakeTracer(), FakeKillSwitch(), llm=llm)
     assert res.status == "done" and res.comments_posted == 1
-    assert "docs.python.org" not in json.dumps(repo.comments)
+    assert "blog.example" not in json.dumps(repo.comments)
     assert [c.name for c in guard.checked].count("post_review_comment") == 1  # bad one never reached the guard
     first = json.loads([m for m in llm.seen[1] if m["role"] == "tool"][0]["content"])
     assert "refer to docs by name" in first["error"]

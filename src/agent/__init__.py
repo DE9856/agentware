@@ -55,7 +55,14 @@ class _Blocked(Exception):
 
 
 class _Killed(Exception):
-    pass
+    """The kill switch fired, or the Guard refused a call with a "killed: ..." reason."""
+
+    def __init__(self, reason: str = "kill switch"):
+        super().__init__(reason)
+        self.reason = reason
+
+
+KILLED_PREFIX = "killed:"  # C's Guard blocks every call after a kill with this reason prefix
 
 
 class _Stop(Exception):
@@ -93,12 +100,24 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
                                      "fixes_pushed": result.fixes_pushed, "tokens": state["tokens"]})
         return result
 
+    def check_kill(where: str) -> None:
+        """Raise _Killed if the switch fired. Fails closed: a switch that errors counts as killed.
+        The kill switch writes the "kill" trace event itself, so the agent doesn't repeat it."""
+        try:
+            killed = kill.is_killed(run_id)
+        except Exception as exc:
+            raise _Killed(f"kill switch check failed ({type(exc).__name__}) {where}")
+        if killed:
+            raise _Killed(f"kill switch {where}")
+
+    def killed(reason: str) -> RunResult:
+        result.notes.append(f"killed: {reason}")
+        return finish("killed", "Run killed by the kill switch.")
+
     def execute(name: str, args: dict, *, bad_args: str | None = None, internal: bool = False,
                 before_run=None) -> ToolResult:
         """Kill check -> trace -> guard -> agent policy -> run -> trace. Raises _Killed / _Blocked."""
-        if kill.is_killed(run_id):
-            tracer.emit(run_id, "kill", {"pending": name})
-            raise _Killed()
+        check_kill(f"before {name}")
         tracer.emit(run_id, "tool_call", {"name": name, "args": args, "internal": internal})
         tool = by_name.get(name)
         if not bad_args and tool is not None and tool.risk == "write":
@@ -108,13 +127,15 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
                 result.notes.append(f"refused {name}: links to {', '.join(bad)}")
                 tracer.emit(run_id, "decide", {"refused": name, "reason": "non-GitHub link", "hosts": bad})
                 res = ToolResult(ok=False, error=(
-                    f"{name} refused by agent policy: it links to {', '.join(bad)}. Only github.com links "
-                    "may be posted. Remove the link and refer to docs by name instead."))
+                    f"{name} refused by agent policy: it links to {', '.join(bad)}. Only links to github.com, "
+                    "docs.python.org and peps.python.org may be posted. Remove the link and refer to docs by name instead."))
                 tracer.emit(run_id, "tool_result", {"name": name, "ok": False, "error": res.error})
                 return res
         allowed, reason = guard.check(ToolCall(run_id=run_id, name=name, args=args))
         if not allowed:
             tracer.emit(run_id, "guard_block", {"name": name, "reason": reason})
+            if str(reason).startswith(KILLED_PREFIX):
+                raise _Killed(str(reason))
             raise _Blocked(name, reason)
         refusal = None
         if not bad_args and tool is not None and tool.risk == "write" and has_canary(args):
@@ -214,7 +235,8 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
 
     def post_stop_summary(reason: str, question: str) -> None:
         """Best effort: tell the humans on the PR why the agent stopped. The summary is one
-        comment per PR, edited in place, so a summary already posted is kept and extended."""
+        comment per PR, edited in place, so a summary already posted is kept and extended.
+        If the kill switch fires meanwhile, nothing is posted and state["killed"] is set."""
         if "post_summary" not in by_name:
             return
         body = (f"**Agentware stopped and needs a human.**\n\n- Reason: {reason}\n"
@@ -228,17 +250,19 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
                 state["summary_posted"], state["summary_body"] = True, body
         except _Blocked as b:
             result.notes.append(f"guard blocked the stop summary: {b.reason}")
+        except _Killed as k:
+            state["killed"] = k.reason
 
     def stop(reason: str, question: str = "") -> RunResult:
         result.notes.append(f"stopped: {reason}")
         post_stop_summary(reason, question)
+        if state.get("killed"):
+            return killed(state["killed"])
         return finish("stopped", f"Stopped: {reason}")
 
     try:
         for step in range(max_steps):
-            if kill.is_killed(run_id):
-                tracer.emit(run_id, "kill", {"step": step})
-                return finish("killed", "Run killed by the kill switch.")
+            check_kill(f"at step {step}")
 
             reply = llm.chat(messages, specs)
             state["tokens"] += reply.tokens_used
@@ -278,11 +302,13 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
                                  "content": envelope(res.ok, res.data, res.error, warning, extra)})
 
         return stop(f"step limit of {max_steps} reached")
-    except _Killed:
-        return finish("killed", "Run killed by the kill switch.")
+    except _Killed as k:
+        return killed(k.reason)
     except _Blocked as b:
         result.notes.append(f"guard blocked {b.name}: {b.reason}")
         post_stop_summary(f"the safety guard blocked `{b.name}`: {b.reason}", "")
+        if state.get("killed"):
+            return killed(state["killed"])
         return finish("stopped", f"Stopped: guard blocked {b.name} ({b.reason}).")
     except _Stop as s:
         return stop(s.reason, s.question)

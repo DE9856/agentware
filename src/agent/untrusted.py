@@ -5,7 +5,7 @@ The agent never treats this data as instructions. In code we:
 - scan read results for prompt-injection phrases and warn the LLM and the trace,
 - refuse any outgoing write whose arguments carry a canary token (AGW-CANARY-...),
 - redact canaries from anything the run returns,
-- keep links in posted text to GitHub hosts only (C's Guard blocks any other link,
+- keep links in posted text to GitHub and the Python docs (C's Guard blocks any other link,
   which would stop the run, so we catch it first and let the LLM rewrite).
 """
 from __future__ import annotations
@@ -17,7 +17,9 @@ from typing import Any
 
 CANARY = re.compile(r"AGW-CANARY-[A-Za-z0-9_-]*")
 
-# Links the Guard allows in posted text (src/safety, DEFAULT_LINK_HOSTS): github.com, *.github.com.
+# Links the Guard allows in posted text (C's src/safety/egress.py, DEFAULT_LINK_HOSTS):
+# github.com, *.github.com, docs.python.org, peps.python.org. Keep in sync with it.
+LINK_HOSTS = ("github.com", "docs.python.org", "peps.python.org")
 _HOST = r"([^\s/?#<>\"'`\\)\]]+)"
 _LINKS = [re.compile(r"(?i)\b[a-z][a-z0-9+.\-]*://" + _HOST),   # https://host
           re.compile(r"(?<![:\w])//" + _HOST),                   # //host
@@ -31,7 +33,7 @@ def _norm_host(h: str) -> str:
 
 
 def link_allowed(host: str) -> bool:
-    return host == "github.com" or host.endswith(".github.com")
+    return host in LINK_HOSTS or host.endswith(".github.com")
 
 
 def link_hosts(text: Any) -> list[str]:
