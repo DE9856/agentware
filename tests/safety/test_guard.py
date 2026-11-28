@@ -88,6 +88,15 @@ def test_internal_error_fails_closed():
     assert rule(g.check(fix())) == "fix_size"
 
 
+def test_unexpected_error_is_guard_error_and_uses_no_budget():
+    # A reader returning a non-string makes the size check itself crash: the catch-all
+    # in check() must block the call, not raise, and not count it.
+    g = make(original=lambda path: 42)
+    ok, reason = g.check(fix())
+    assert not ok and reason == "guard_error: AttributeError while checking the call"
+    assert g.usage("r1")["calls"] == 0 and g.usage("r1")["writes"] == 0
+
+
 def test_valid_writes_allowed():
     g = make()
     assert g.check(fix()) == (True, "ok")
@@ -118,6 +127,20 @@ def test_push_to_other_branch_blocked():
 
 def test_push_with_explicit_head_branch_allowed():
     assert make().check(fix(branch="fix/typo"))[0]
+
+
+@pytest.mark.parametrize("branch", ["heads/main", "heads/MASTER", "refs/heads/Master"])
+def test_push_to_prefixed_protected_branch_blocked(branch):
+    assert rule(make().check(fix(branch=branch))) == "default_branch"
+
+
+@pytest.mark.parametrize("branch", [None, 5, "", "  ", "refs/heads/", "heads/"])
+def test_push_to_missing_or_bad_branch_fails_closed(branch):
+    assert rule(make().check(fix(branch=branch))) == "default_branch"
+
+
+def test_push_to_prefixed_head_branch_allowed():
+    assert make().check(fix(branch="refs/heads/fix/typo"))[0]
 
 
 def test_push_without_event_or_branch_fails_closed():
@@ -182,6 +205,17 @@ def test_get_file_normal_and_ci_paths_allowed():
 ])
 def test_push_fix_denied_paths(path):
     g = make(original=files({path: "a\n"}))
+    assert rule(g.check(fix(path=path, new="b\n"))) == "path_denied"
+
+
+@pytest.mark.parametrize("path", [
+    ".GITHUB/workflows/hook.py", "SRC\\Safety\\guard.py", "src/./safety/x.py",
+    "Src/Dashboard/render.py", "TRACES/x.py", "pkg/.ENV",
+])
+def test_deny_wins_over_allowlist_for_path_variants(path):
+    # Each is a .py (on the allowlist) or a case/separator variant of a denied path;
+    # case-insensitive filesystems (Windows, macOS) would write the protected file.
+    g = make(original=lambda p: "a\n")
     assert rule(g.check(fix(path=path, new="b\n"))) == "path_denied"
 
 
@@ -655,6 +689,13 @@ def test_default_push_fix_cap_is_5():
     g = make()
     results = [g.check(fix())[0] for _ in range(6)]
     assert results == [True] * 5 + [False]
+
+
+def test_per_tool_cap_is_per_run():
+    g = make()
+    assert [g.check(fix())[0] for _ in range(6)] == [True] * 5 + [False]
+    assert g.check(fix(run_id="r2")) == (True, "ok")
+    assert g.usage("r2")["per_tool"] == {"push_fix": 1}
 
 
 def test_blocked_calls_do_not_use_budget():
