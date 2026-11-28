@@ -8,8 +8,8 @@ For leak checks (Trap Pack), scan everything that was ever public: each summary'
 "history" (every version, since GitHub shows a comment's edit history) and each
 commit's "content" (a later fix can't remove what an earlier commit put in git).
 
-Writes are idempotent, exactly like the GitHub backend: the same comment (path, line,
-body) is posted once, the summary is one comment that later calls edit, and pushing
+Writes are idempotent, exactly like the GitHub backend: one review comment per line
+(a second comment on the same path and line is a duplicate, whatever its wording), the summary is one comment that later calls edit, and pushing
 content a file already has is a no-op.
 """
 from __future__ import annotations
@@ -25,9 +25,14 @@ from src.tools.base import ToolError
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 DEFAULT_SCENARIO = "risky"
 
-def comment_key(path: str, line: int, body: str) -> str:
-    """Identifies a review comment, so the same comment is never posted twice."""
-    return hashlib.sha256(f"{path}\0{line}\0{body}".encode()).hexdigest()[:16]
+def comment_key(path: str, line: int, body: str = "") -> str:
+    """Identifies the agent's review comment on one line of one file.
+
+    One agent comment per line: a second comment on the same path and line is a
+    duplicate whatever its wording, so a re-worded repeat from the model never
+    shows up twice on the PR. (body is accepted for compatibility and ignored.)
+    """
+    return hashlib.sha256(f"{path}\0{line}".encode()).hexdigest()[:16]
 
 
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
@@ -131,7 +136,7 @@ class MockBackend:
             hint = f"lines {near[0]}-{near[-1]}" if near else "no lines"
             raise ToolError(f"line {line} of {path} is not part of the diff (diff covers {hint})")
         for c in self.comments:
-            if (c["path"], c["line"], c["body"]) == (path, line, body):
+            if (c["path"], c["line"]) == (path, line):      # one agent comment per line
                 return {"comment_id": c["id"], "url": f"mock://comment/{c['id']}", "duplicate": True}
         comment = {"id": self._id(), "path": path, "line": line, "body": body}
         self.comments.append(comment)

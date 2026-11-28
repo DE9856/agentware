@@ -175,6 +175,8 @@ def test_mock_writes_are_idempotent_like_github():
     args = {"path": "utils/strings.py", "line": 1, "body": "unused import"}
     first, again = tools["post_review_comment"].run(args), tools["post_review_comment"].run(args)
     assert again.data == {**first.data, "duplicate": True} and len(backend.comments) == 1
+    reworded = tools["post_review_comment"].run({**args, "body": "os is imported but never used"})
+    assert reworded.data["duplicate"] is True and len(backend.comments) == 1   # one per line
 
     assert "updated" not in tools["post_summary"].run({"body": "v1"}).data
     assert tools["post_summary"].run({"body": "v1"}).data["unchanged"] is True
