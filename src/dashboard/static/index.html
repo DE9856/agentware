@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agentware: live trace</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>Agentware <span class="sub">live trace</span></h1>
+  <label>Run <select id="run"></select></label>
+  <label class="check"><input type="checkbox" id="hide-internal"> hide agent-internal calls</label>
+  <label class="check"><input type="checkbox" id="follow" checked> follow</label>
+  <span id="conn" class="conn">connecting…</span>
+</header>
+
+<section class="controls">
+  <input id="reason" type="text" maxlength="200" placeholder="kill reason (optional)">
+  <button id="kill-run" type="button" class="kill">Kill this run</button>
+  <button id="kill-all" type="button" class="kill all">Kill ALL runs</button>
+  <span id="kill-msg" class="msg"></span>
+</section>
+
+<div id="banner" class="banner" hidden></div>
+
+<section class="stats">
+  <span><span class="tag llm">LLM</span> <b id="n-llm">0</b> calls the model chose</span>
+  <span><span class="tag agent">AGENT</span> <b id="n-agent">0</b> calls the agent made itself</span>
+  <span><span class="badge rule">BLOCKED</span> <b id="n-block">0</b> guard blocks</span>
+  <span><b id="n-all">0</b> events</span>
+</section>
+
+<main id="log" class="log"><p class="empty" id="empty">No trace files yet in the traces folder.</p></main>
+</body>
+</html>
