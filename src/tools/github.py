@@ -236,23 +236,31 @@ class GitHubBackend:
         own_run = os.environ.get("GITHUB_RUN_ID")
         runs = self._request("GET", f"{self._repo}/actions/runs",
                              params={"head_sha": self.event.head_sha, "per_page": 20}).json()
+        # Skipped runs (e.g. the agent's own workflow on a draft PR) have no logs.
         runs = [r for r in runs.get("workflow_runs", [])
-                if str(r.get("id")) != own_run and r.get("status") == "completed"]
+                if str(r.get("id")) != own_run and r.get("status") == "completed"
+                and r.get("conclusion") != "skipped"]
         if not runs:
             return {"log": "", "conclusion": None, "run_url": None,
                     "note": "no completed CI runs found for this commit"}
-        failed = [r for r in runs if r.get("conclusion") not in ("success", "skipped", "neutral")]
-        run = failed[0] if failed else runs[0]
+        failed = [r for r in runs if r.get("conclusion") not in ("success", "neutral")]
+        if not failed:
+            return {"log": "", "conclusion": "success", "run_url": runs[0].get("html_url"),
+                    "workflow": runs[0].get("name"), "note": "every completed CI run for this commit passed"}
+        run = failed[0]
         jobs = self._request("GET", f"{self._repo}/actions/runs/{run['id']}/jobs",
                              params={"per_page": 50}).json().get("jobs", [])
         bad = [j for j in jobs if j.get("conclusion") not in ("success", "skipped", "neutral")]
         chunks: list[str] = []
         total = 0
-        for job in bad or jobs[:1]:
+        for job in bad:
             # GitHub answers with a redirect to a signed URL; requests drops our
             # Authorization header when it follows a redirect to another host.
-            text = self._request("GET", f"{self._repo}/actions/jobs/{job['id']}/logs",
-                                 accept="application/vnd.github+json").text
+            try:
+                text = self._request("GET", f"{self._repo}/actions/jobs/{job['id']}/logs",
+                                     accept="application/vnd.github+json").text
+            except HTTPError as exc:          # 404/410: log expired or never written
+                text = f"(log not available: {exc})"
             tail = text[-LOG_TAIL_CHARS:]
             chunk = f"===== job: {job.get('name')} ({job.get('conclusion')}) =====\n{tail}\n"
             if total + len(chunk) > LOG_TOTAL_CHARS:
