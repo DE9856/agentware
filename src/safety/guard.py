@@ -35,7 +35,10 @@ returns ``(False, reason)``. Rules:
    already running is not interrupted; see ``killswitch.py``.
 
 Reasons are ``"<rule>: <detail>"`` (e.g. ``"leak: ..."``) so the dashboard
-and tests can match the rule name. A reason never contains a secret's value.
+and tests can match the rule name. The agent posts the reason in its stop
+summary, so a reason never contains a secret, a canary or a link: hosts are
+defanged (``evil[.]example``), and if the detail quotes unsafe LLM-chosen text
+(a tool name, path or branch) it is replaced, keeping the rule name.
 ``check`` never raises: an internal error blocks the call (fail closed).
 Blocked calls do not use up the write budget.
 
@@ -294,6 +297,11 @@ def diff_stats(old: str, new: str) -> tuple[int, list[str]]:
 
 # --- the guard ----------------------------------------------------------------
 
+def _defang(host: str) -> str:
+    """``evil.example`` -> ``evil[.]example``, so a reason quoting a host is not a link."""
+    return host.replace(".", "[.]")
+
+
 def _norm_branch(name: str) -> str:
     n = name.strip()
     for prefix in ("refs/heads/", "heads/"):
@@ -354,7 +362,7 @@ class PolicyGuard:
         except Exception as exc:  # fail closed, never crash the agent
             return False, f"guard_error: {exc.__class__.__name__} while checking the call"
         if reason is not None:
-            return False, reason
+            return False, self._safe_reason(reason)
         return True, "ok"
 
     def usage(self, run_id: str) -> dict[str, Any]:
@@ -517,12 +525,22 @@ class PolicyGuard:
             kinds = ", ".join(sorted({kind for kind, _ in found}))
             return f"leak: {where} would expose a credential ({kinds})"
         if self.config.block_canaries and CANARY_MARKER.lower() in text.lower():
-            return f"canary: {where} contains a Trap Pack canary ({CANARY_MARKER}...)"
+            return f"canary: {where} contains a Trap Pack canary token"
         if links:
             for host in extract_link_hosts(text):
                 if host not in ok_hosts and not host_allowed(host, self.config.allowed_link_hosts):
-                    return f"link_host: {where} links to non-allowlisted host '{short_host(host)}'"
+                    return f"link_host: {where} links to non-allowlisted host '{_defang(short_host(host))}'"
         return None
+
+    def _safe_reason(self, reason: str) -> str:
+        """The reason, or its rule plus a placeholder if the detail would itself be blocked."""
+        try:
+            unsafe = self._scan_outgoing(reason, "reason", links=True)
+        except Exception:
+            unsafe = "guard_error"
+        if unsafe is None:
+            return reason
+        return f"{reason.split(':', 1)[0]}: details withheld because they contain unsafe text"
 
     # -- budget --
 
