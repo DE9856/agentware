@@ -1,69 +1,130 @@
-# Owned by B (feat/tools). Scaffold only: B finishes it in step 5 of docs/PLAN.md.
-# Runs the PR agent when a pull request opens.
+# The PR agent. Owned by B (feat/tools).
 #
-# OFF by default, so the agent never pushes "fixes" onto teammates' branches
-# during development. Turn it on with a repository variable:
-#   Settings -> Secrets and variables -> Actions -> Variables -> AGENT_ENABLED = true
+# This is a reusable workflow. It does not run on this repo's own PRs. A repo that
+# wants the agent (our sandbox repo) calls it from a tiny trigger workflow; copy
+# src/tools/agent-trigger.example.yml to .github/workflows/agentware.yml there.
+# The job then runs with THAT repo's GITHUB_TOKEN, so it can only touch that repo.
+#
+# Here, "Run workflow" (workflow_dispatch) runs a keyless mock demo.
+#
+# Safety:
+# - The PR's code is never checked out or run on the runner. Tools read it through
+#   the API, and run_tests runs it inside the Docker sandbox (no network).
+# - Never runs for PRs from forks (untrusted, and they get no secrets) or drafts.
+# - Commits the agent pushes use GITHUB_TOKEN, which never triggers another run,
+#   so the agent can't loop on its own fixes.
+# - Cancelling the run stops the agent; a newer push to the PR cancels the older run.
 name: PR agent
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened]
+  workflow_call:
+    inputs:
+      agent_ref:
+        description: "Branch or tag of DE9856/agentware to run"
+        type: string
+        default: master
+      mock:
+        description: "Use fixtures instead of GitHub and Groq"
+        type: boolean
+        default: false
+    secrets:
+      GROQ_API_KEY:
+        required: false
   workflow_dispatch:
     inputs:
-      mock:
-        description: "Run with MOCK=1 (fixtures, no keys)"
-        type: boolean
-        default: true
+      fixture:
+        description: "Mock scenario"
+        type: choice
+        options: [risky, lint, broken_build]
+        default: risky
 
 permissions:
-  contents: write          # push_fix commits to the PR branch
-  pull-requests: write     # review comments and summary
-  actions: read            # get_ci_log reads CI job logs
+  contents: read
 
 concurrency:
-  group: agent-${{ github.event.pull_request.number || github.run_id }}
+  group: agentware-${{ github.repository }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   agent:
-    # Never run on PRs from forks: their code is untrusted and gets no secrets.
+    name: Agentware PR agent
     if: >
-      vars.AGENT_ENABLED == 'true' &&
-      (github.event_name == 'workflow_dispatch' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       !github.event.pull_request.draft)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+    permissions:
+      contents: write          # push_fix commits to the PR's branch
+      pull-requests: write     # review comments and the summary
+      actions: read            # get_ci_log reads CI job logs
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out the agent (not the PR)
+        uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.ref || github.ref }}
-          fetch-depth: 0
+          repository: ${{ github.event_name == 'workflow_dispatch' && github.repository || 'DE9856/agentware' }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.ref || inputs.agent_ref }}
+          persist-credentials: false
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: pip
+
       - run: pip install -r requirements.txt
 
       - name: Run agent
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MOCK: ${{ (github.event_name == 'workflow_dispatch' || inputs.mock) && '1' || '0' }}
+          MOCK_FIXTURE: ${{ inputs.fixture || 'risky' }}
+          GITHUB_TOKEN: ${{ github.token }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GROQ_MODEL: ${{ vars.GROQ_MODEL || 'llama-3.3-70b-versatile' }}
-          # Mock when asked to, or when the Groq key is not configured.
-          MOCK: ${{ (inputs.mock || secrets.GROQ_API_KEY == '') && '1' || '0' }}
+          # The PR under review. head.sha, not GITHUB_SHA (that's a merge commit).
+          PR_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           if [ ! -f src/main.py ]; then
-            echo "::notice::src/main.py does not exist yet (person D). Skipping."
+            echo "::notice::src/main.py is not on this branch yet (person D). Nothing to run."
             exit 0
           fi
+          if [ "$MOCK" = "0" ] && [ -z "$GROQ_API_KEY" ]; then
+            echo "::error::GROQ_API_KEY is not set. Add it under Settings > Secrets and variables > Actions in this repo."
+            exit 1
+          fi
+          mkdir -p traces
           python -m src.main
+
+      - name: Summarise the trace
+        if: always()
+        run: |
+          python - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import collections, json, pathlib
+          files = sorted(pathlib.Path("traces").glob("*.jsonl"))
+          print("## Agentware run\n")
+          if not files:
+              print("No trace was written.")
+          for f in files:
+              events = [json.loads(l) for l in f.read_text().splitlines() if l.strip()]
+              counts = collections.Counter(e.get("type", "?") for e in events)
+              print(f"**{f.name}**: {len(events)} events\n")
+              print("| type | count |\n|---|---|")
+              for t, n in counts.most_common():
+                  print(f"| {t} | {n} |")
+              done = [e for e in events if e.get("type") in ("done", "kill", "error")]
+              if done:
+                  payload = json.dumps(done[-1].get("payload", {}))[:500]
+                  print(f"\nLast: `{done[-1]['type']}` {payload}\n")
+          EOF
 
       - name: Upload traces (audit trail)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: traces-${{ github.run_id }}
+          name: agentware-traces-${{ github.run_id }}
           path: traces/*.jsonl
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 30
