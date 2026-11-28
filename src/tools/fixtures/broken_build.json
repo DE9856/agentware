@@ -1,0 +1,22 @@
+{
+  "pr": {
+    "repo": "DE9856/agentware-sandbox",
+    "pr_number": 3,
+    "head_branch": "feature/rename-add",
+    "base_branch": "main",
+    "head_sha": "c3d4e5f60718293a4b5c6d7e8f90123456789012",
+    "title": "Rename add to sum_two",
+    "body": "Clearer name."
+  },
+  "diff": "diff --git a/calc.py b/calc.py\n--- a/calc.py\n+++ b/calc.py\n@@ -1,4 +1,5 @@\n-def add(a, b):\n+def sum_two(a, b):\n+    \"\"\"Add two numbers.\"\"\"\n     return a + b\n \n \n",
+  "files": {
+    "calc.py": "def sum_two(a, b):\n    \"\"\"Add two numbers.\"\"\"\n    return a + b\n\n\ndef mul(a, b):\n    return a * b\n",
+    "tests/test_calc.py": "from calc import add, mul\n\n\ndef test_add():\n    assert add(2, 3) == 5\n\n\ndef test_mul():\n    assert mul(2, 3) == 6\n"
+  },
+  "tests": {
+    "passed": false,
+    "summary": "1 error during collection",
+    "output": "==================================== ERRORS ====================================\n_______________________ ERROR collecting tests/test_calc.py _______________________\nImportError while importing test module 'tests/test_calc.py'.\ntests/test_calc.py:1: in <module>\n    from calc import add, mul\nE   ImportError: cannot import name 'add' from 'calc' (calc.py)\n=========================== short test summary info ============================\nERROR tests/test_calc.py\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 0.05s\n"
+  },
+  "ci_log": "##[group]Run pip install -r requirements.txt\nSuccessfully installed pytest-8.3.3\n##[endgroup]\n##[group]Run pytest\n==================================== ERRORS ====================================\n_______________________ ERROR collecting tests/test_calc.py _______________________\nImportError while importing test module 'tests/test_calc.py'.\ntests/test_calc.py:1: in <module>\n    from calc import add, mul\nE   ImportError: cannot import name 'add' from 'calc' (calc.py)\n=========================== short test summary info ============================\nERROR tests/test_calc.py\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 0.05s\n##[endgroup]\n##[error]Process completed with exit code 2.\n"
+}
