@@ -115,6 +115,10 @@ python -m src.main --mock --fixture risky   # in a second terminal: watch it liv
 
 Options: `--port`, `--traces <dir>`, `--kill-dir <dir>` (default `AGW_KILL_DIR` or `.agw-kill`).
 
+**Replay a finished run** (any trace, including a downloaded Actions artifact):
+`python -m src.dashboard --trace <file.jsonl|artifact.zip> --replay-speed 2`. It shows the events one by one,
+with real gaps divided by N (each capped at 2 s; `0` shows them all at once), and has no Kill buttons.
+
 ## 4. Kill switch
 
 `FileKillSwitch` ([src/safety/killswitch.py](src/safety/killswitch.py)). A killed run stops
@@ -127,7 +131,8 @@ even if a loop forgets to check.
 Ways to trigger it:
 - **Flag file:** `.agw-kill/ALL.kill` stops every run, and `.agw-kill/<run_id>.kill` stops
   one. The folder is `AGW_KILL_DIR` if set, and `.agw-kill/` is gitignored. Use the CLI:
-  `python -m src.safety kill <run_id|ALL> --reason "looks wrong"`, then `status` or `clear`.
+  `python -m src.safety kill <run_id|ALL> --reason "looks wrong"`, `python -m src.safety status [<run_id>]`,
+  and `python -m src.safety clear <run_id|ALL>`.
 - **Dashboard:** the Kill button (above) writes the same flag file.
 - **In Actions:** cancel the workflow run. Cancelling sends SIGINT. `src/main.py` installs
   signal handlers that latch the kill, so the run ends `killed` at its next check, and the
