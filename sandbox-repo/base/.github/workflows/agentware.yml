@@ -1,0 +1,21 @@
+# Runs the Agentware PR agent on every PR here (copied from DE9856/agentware
+# src/tools/agent-trigger.example.yml). Needs the GROQ_API_KEY repository secret.
+# Draft PRs are skipped: mark one "Ready for review" to start the agent.
+name: Agentware PR agent
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: write          # push_fix commits to the PR's branch
+  pull-requests: write     # review comments and the summary
+  actions: read            # get_ci_log reads CI job logs
+
+jobs:
+  agentware:
+    uses: DE9856/agentware/.github/workflows/agent.yml@master
+    with:
+      agent_ref: master
+    secrets:
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}

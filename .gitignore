@@ -21,3 +21,6 @@ traces/*.jsonl
 .DS_Store
 .idea/
 .vscode/
+
+# Kill switch flag files (src/safety/killswitch.py)
+.agw-kill/
