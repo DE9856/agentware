@@ -368,3 +368,58 @@ def test_main_survives_non_ascii_summary_on_a_cp1252_console(tmp_path, monkeypat
     assert m.main(["--mock", "--fixture", "lint", "--trace-dir", str(tmp_path)]) == 0
     console.flush()
     assert b"Risk: high ? shell=True ?" in console.buffer.getvalue()
+
+
+# ---------------------------------------------------------------- --step-delay
+
+
+def test_delayed_tool_waits_then_runs_and_keeps_identity():
+    from src.tools import build_tools
+
+    slept = []
+    tool = next(t for t in build_tools(mock_event("lint"), mock=True, fixture="lint") if t.name == "get_pr_diff")
+    d = m.DelayedTool(tool, 3, sleep=slept.append)
+    assert (d.name, d.risk, d.input_schema, d.description) == (tool.name, tool.risk, tool.input_schema,
+                                                               tool.description)
+    assert d.run({}).ok and slept == [3]
+
+
+def test_step_delay_wraps_agent_tools_but_not_the_guards(tmp_path, monkeypatch):
+    seen = {}
+
+    def agent(event, tools, guard, tracer, kill, *, run_id=None):
+        seen["agent"] = {type(t).__name__ for t in tools}
+        return RunResult(run_id=run_id, status="done", summary="ok")
+
+    def fake_resolve_guard(event, tools, kill=None):
+        seen["guard"] = {type(t).__name__ for t in tools}
+        return m.FakeGuard(event, kill), "guard: fake"
+
+    monkeypatch.setattr(m, "resolve_guard", fake_resolve_guard)
+    res = m.run(mock_event("lint"), mock=True, fixture="lint", trace_dir=tmp_path, run_id="r_d",
+                kill=m.FakeKillSwitch(tmp_path / "k"), run_agent=agent, step_delay=2)
+    assert seen["agent"] == {"DelayedTool"} and "DelayedTool" not in seen["guard"]
+    assert any("delayed 2s" in n for n in res.notes)
+
+
+def test_step_delay_flag_is_bounded():
+    assert m.parse_args(["--step-delay", "3"]).step_delay == 3
+    assert m.parse_args([]).step_delay == 0
+    with pytest.raises(SystemExit):
+        m.parse_args(["--step-delay", "120"])
+
+
+def test_kill_during_the_demo_delay_cancels_the_pending_call():
+    from src.tools import build_tools
+
+    class KilledWhileWaiting:
+        killed = False
+
+        def is_killed(self, run_id):
+            return self.killed
+
+    kill = KilledWhileWaiting()
+    tool = next(t for t in build_tools(mock_event("lint"), mock=True, fixture="lint") if t.name == "post_summary")
+    d = m.DelayedTool(tool, 3, kill, "r_x", sleep=lambda s: setattr(kill, "killed", True))  # Kill pressed mid-wait
+    res = d.run({"body": "should never be posted"})
+    assert not res.ok and res.error.startswith("killed")
