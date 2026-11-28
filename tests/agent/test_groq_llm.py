@@ -126,3 +126,56 @@ def test_run_agent_end_to_end_through_groq_client():
     ])
     res = run_agent(EVENT, tools, FakeGuard(), FakeTracer(), FakeKillSwitch(), llm=llm)
     assert res.status == "done" and repo.summaries == ["Low risk."]
+
+
+def tool_use_failed():
+    # what Groq sends: 400 with error.code "tool_use_failed" (the SDK puts the error object in body)
+    resp = httpx.Response(400, request=httpx.Request("POST", "https://api.groq.com/x"))
+    body = {"message": "Failed to parse tool call arguments as JSON", "type": "invalid_request_error",
+            "code": "tool_use_failed", "failed_generation": '{"name": "post_summary", "arguments": {"body": "**Ri'}
+    return groq.BadRequestError("Error code: 400 - tool_use_failed", response=resp, body=body)
+
+
+def test_tool_use_failed_is_retried_with_a_nudge():
+    llm, client, sleeps = llm_with([tool_use_failed(), completion(tool_calls=[tc("post_summary", '{"body": "ok"}')])])
+    msgs = [{"role": "user", "content": "review"}]
+    reply = llm.chat(msgs, [])
+    assert reply.tool_calls[0].args == {"body": "ok"}
+    assert len(client.calls) == 2 and llm.tool_use_retries == 1 and sleeps == []
+    assert "valid JSON" in client.calls[1]["messages"][-1]["content"]
+    assert client.calls[0]["messages"] == msgs and len(msgs) == 1  # caller's list untouched
+
+
+def test_tool_use_failed_gives_up_after_two_retries():
+    llm, client, _ = llm_with([tool_use_failed()] * 3)
+    with pytest.raises(LLMError, match="tool_use_failed"):
+        llm.chat([], [])
+    assert len(client.calls) == 3 and llm.tool_use_retries == 2
+
+
+def test_tool_use_failed_and_rate_limit_have_separate_budgets():
+    llm, client, sleeps = llm_with([rate_limit(), tool_use_failed(), rate_limit(), tool_use_failed(),
+                                    completion("ok")], max_retries=2)
+    assert llm.chat([], []).content == "ok"
+    assert (llm.retries, llm.tool_use_retries, len(sleeps)) == (2, 2, 2)
+
+
+def test_tool_use_failed_detected_from_old_style_body():
+    resp = httpx.Response(400, request=httpx.Request("POST", "https://api.groq.com/x"))
+    exc = groq.BadRequestError("bad", response=resp, body={"error": {"code": "tool_use_failed"}})
+    llm, client, _ = llm_with([exc, completion("ok")])
+    assert llm.chat([], []).content == "ok"
+
+
+def test_run_survives_tool_use_failed_and_traces_it():
+    tools, repo = make_fake_tools()
+    llm, _, _ = llm_with([
+        completion(tool_calls=[tc("get_pr_diff", "{}")]),
+        tool_use_failed(),
+        completion(tool_calls=[tc("post_summary", '{"body": "**Risk: low**"}', id="t2")]),
+        completion("Reviewed."),
+    ])
+    tracer = FakeTracer()
+    res = run_agent(EVENT, tools, FakeGuard(), tracer, FakeKillSwitch(), llm=llm)
+    assert res.status == "done" and repo.summaries == ["**Risk: low**"]
+    assert max(p.get("llm_tool_use_retries", 0) for _, t, p in tracer.events if t == "decide") == 1

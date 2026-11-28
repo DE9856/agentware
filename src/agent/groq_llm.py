@@ -40,6 +40,25 @@ def _is_retryable(exc: BaseException) -> bool:
     return type(exc).__name__ in {"APIConnectionError", "APITimeoutError", "ConnectionError", "TimeoutError"}
 
 
+def _is_tool_use_failed(exc: BaseException) -> bool:
+    """Groq's 400 when the model wrote a tool call it can't parse as JSON (code tool_use_failed).
+    It's the model's output, not the request, so asking again usually works."""
+    if _status_of(exc) != 400:
+        return False
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        err = body.get("error", body)
+        if isinstance(err, dict) and err.get("code") == "tool_use_failed":
+            return True
+    return "tool_use_failed" in str(exc)
+
+
+TOOL_USE_NUDGE = (
+    "Your previous tool call could not be parsed (tool_use_failed: the arguments were not valid "
+    "JSON). Call the tool again with ONE valid JSON object as arguments: escape newlines as \\n and "
+    "double quotes as \\\", and keep post_summary bodies short (under 1500 characters).")
+
+
 def _retry_after(exc: BaseException) -> float | None:
     headers = getattr(getattr(exc, "response", None), "headers", None) or {}
     try:
@@ -67,8 +86,11 @@ def parse_tool_calls(raw_calls: Any) -> list[LLMToolCall]:
 
 class GroqLLM:
     def __init__(self, model: str | None = None, api_key: str | None = None, *, client: Any = None,
-                 max_retries: int = 5, base_delay: float = 1.0, max_delay: float = 30.0,
-                 temperature: float = 0.1, max_tokens: int = 2048,
+                 max_retries: int = 5, max_tool_use_retries: int = 2,
+                 base_delay: float = 1.0, max_delay: float = 30.0,
+                 # gpt-oss is a reasoning model: its reasoning counts against max_tokens, and a
+                 # cut-off tool call is one cause of tool_use_failed, so leave plenty of room.
+                 temperature: float = 0.1, max_tokens: int = 8192,
                  sleep: Callable[[float], None] = time.sleep) -> None:
         self.model = model or os.environ.get("GROQ_MODEL") or DEFAULT_MODEL
         if client is None:
@@ -76,9 +98,11 @@ class GroqLLM:
             client = Groq(api_key=api_key or os.environ.get("GROQ_API_KEY"), max_retries=0, timeout=60)
         self.client = client
         self.max_retries, self.base_delay, self.max_delay = max_retries, base_delay, max_delay
+        self.max_tool_use_retries = max_tool_use_retries
         self.temperature, self.max_tokens = temperature, max_tokens
         self.sleep = sleep
-        self.retries = 0  # total retries done, for tracing
+        self.retries = 0            # total rate-limit / transient retries, for tracing
+        self.tool_use_retries = 0   # total tool_use_failed retries, for tracing
 
     def _delay(self, attempt: int, exc: BaseException) -> float:
         hinted = _retry_after(exc)
@@ -91,15 +115,23 @@ class GroqLLM:
                       max_tokens=self.max_tokens)
         if tools:
             kwargs.update(tools=tools, tool_choice="auto")
-        for attempt in range(self.max_retries + 1):
+        attempt = bad_tool_calls = 0
+        while True:
             try:
                 resp = self.client.chat.completions.create(**kwargs)
                 break
             except Exception as exc:
+                if _is_tool_use_failed(exc) and bad_tool_calls < self.max_tool_use_retries:
+                    # Ask again with a nudge. The caller's messages list is never modified.
+                    bad_tool_calls += 1
+                    self.tool_use_retries += 1
+                    kwargs["messages"] = list(messages) + [{"role": "user", "content": TOOL_USE_NUDGE}]
+                    continue
                 if attempt >= self.max_retries or not _is_retryable(exc):
                     raise LLMError(f"Groq call failed: {type(exc).__name__}: {exc}") from exc
                 self.retries += 1
                 self.sleep(self._delay(attempt, exc))
+                attempt += 1
         msg = resp.choices[0].message
         usage = getattr(resp, "usage", None)
         return LLMReply(content=msg.content or "", tool_calls=parse_tool_calls(msg.tool_calls),
