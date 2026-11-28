@@ -16,7 +16,8 @@ from typing import Any, Callable
 
 from src.agent.llm import LLM, LLMReply, LLMToolCall
 
-DEFAULT_MODEL = "llama-3.3-70b-versatile"
+# llama-3.3-70b-versatile was retired on Groq (404 model_not_found, 2026-11-28).
+DEFAULT_MODEL = "openai/gpt-oss-120b"
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 
 
