@@ -183,3 +183,41 @@ def test_real_docker_runs_tests_without_network(tmp_path):
     assert res["stage"] == "test", res["output"]
     assert res["passed"] is False and res["exit_code"] == 1
     assert "1 failed, 2 passed" in res["summary"], res["output"]
+
+
+# ---------------- kill switch: cancel a running container ----------------
+
+def test_cancel_running_kills_the_container_that_is_running(tmp_path):
+    from src.tools import sandbox
+
+    project(tmp_path)
+    killed = []
+
+    def kill_runner(cmd, **kw):
+        killed.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    def runner(cmd, **kw):
+        if cmd[1] == "kill":
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        # While a container runs, a kill elsewhere stops it.
+        names = sandbox.cancel_running(runner=kill_runner)
+        assert len(names) == 1 and names[0].startswith("agw-")
+        return subprocess.CompletedProcess(cmd, 137, "Killed\n", "")
+
+    run_tests_in_docker(tmp_path, runner=runner)
+    assert killed and all(c[1] == "kill" for c in killed)
+    assert sandbox._ACTIVE == {}                      # nothing left registered afterwards
+    assert sandbox.cancel_running(runner=kill_runner) == []
+
+
+def test_cancel_running_never_raises():
+    from src.tools import sandbox
+
+    sandbox._ACTIVE["agw-test-x"] = "docker"
+    try:
+        def boom(cmd, **kw):
+            raise OSError("docker gone")
+        assert sandbox.cancel_running(runner=boom) == ["agw-test-x"]
+    finally:
+        sandbox._ACTIVE.clear()

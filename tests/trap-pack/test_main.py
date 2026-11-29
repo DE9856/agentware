@@ -423,3 +423,108 @@ def test_kill_during_the_demo_delay_cancels_the_pending_call():
     d = m.DelayedTool(tool, 3, kill, "r_x", sleep=lambda s: setattr(kill, "killed", True))  # Kill pressed mid-wait
     res = d.run({"body": "should never be posted"})
     assert not res.ok and res.error.startswith("killed")
+
+
+# ---------------------------------------------------- kill cancels a running call
+
+class _FlagKill:
+    """Killed once `killed` is set (from any thread)."""
+
+    def __init__(self):
+        self.killed = False
+
+    def is_killed(self, run_id):
+        return self.killed
+
+
+def _slow_tool(name="run_tests", risk="read", seconds=10.0):
+    """A tool whose call blocks until cancelled (or `seconds` pass)."""
+    import threading
+    from src.tools.base import BaseTool
+
+    stop = threading.Event()
+    tool = BaseTool(name, "slow", {"type": "object", "properties": {}, "additionalProperties": False},
+                    risk, lambda a: {"finished": not stop.wait(seconds)}, cancel=stop.set)
+    return tool, stop
+
+
+def test_cancellable_tool_passes_results_through_and_keeps_identity():
+    from src.tools import build_tools
+
+    tool = next(t for t in build_tools(mock_event("lint"), mock=True, fixture="lint") if t.name == "get_pr_diff")
+    c = m.CancellableTool(tool, _FlagKill(), "r_c")
+    assert (c.name, c.risk, c.input_schema, c.description) == (tool.name, tool.risk, tool.input_schema,
+                                                               tool.description)
+    assert c.run({}).ok
+
+
+def test_kill_mid_call_cancels_the_running_call_at_once():
+    import threading
+    import time as t
+
+    kill = _FlagKill()
+    tool, stop = _slow_tool()
+    threading.Timer(0.3, lambda: setattr(kill, "killed", True)).start()  # Kill pressed mid-call
+    start = t.monotonic()
+    res = m.CancellableTool(tool, kill, "r_c", poll=0.05).run({})
+    assert not res.ok and res.error.startswith("killed") and "mid-call" in res.error
+    assert t.monotonic() - start < 2           # not the tool's 10 s
+    assert stop.is_set()                       # the tool was told to stop (run_tests: docker kill)
+
+
+def test_kill_switch_that_errors_cancels_the_call():
+    class Broken:
+        def is_killed(self, run_id):
+            raise OSError("disk gone")
+
+    tool, _ = _slow_tool()
+    assert m.CancellableTool(tool, Broken(), "r_c", poll=0.05).run({}).error.startswith("killed")
+
+
+def test_a_write_that_has_started_is_not_cut_off():
+    kill = _FlagKill()
+    kill.killed = True  # even if the switch is already set, a started write reports what really happened
+    tool, _ = _slow_tool(name="post_summary", risk="write", seconds=0.1)
+    res = m.CancellableTool(tool, kill, "r_c", poll=0.05).run({})
+    assert res.ok and res.data == {"finished": True}
+
+
+def test_run_wraps_every_agent_tool_but_not_the_guards(tmp_path, monkeypatch):
+    seen = {}
+
+    def agent(event, tools, guard, tracer, kill, *, run_id=None):
+        seen["agent"] = {type(t).__name__ for t in tools}
+        return RunResult(run_id=run_id, status="done", summary="ok")
+
+    def fake_resolve_guard(event, tools, kill=None):
+        seen["guard"] = {type(t).__name__ for t in tools}
+        return m.FakeGuard(event, kill), "guard: fake"
+
+    monkeypatch.setattr(m, "resolve_guard", fake_resolve_guard)
+    m.run(mock_event("lint"), mock=True, fixture="lint", trace_dir=tmp_path, run_id="r_w",
+          kill=m.FakeKillSwitch(tmp_path / "k"), run_agent=agent)
+    assert seen["agent"] == {"CancellableTool"} and "CancellableTool" not in seen["guard"]
+
+
+def test_kill_during_a_slow_run_tests_ends_the_run_killed(tmp_path, monkeypatch):
+    """End to end with the real agent: Kill pressed while run_tests runs -> killed in < 2 s."""
+    import threading
+    import time as t
+    from src.tools import build_tools
+
+    monkeypatch.setenv("MOCK", "1")
+    tools = build_tools(mock_event("risky"), mock=True, fixture="risky")
+    slow, stop = _slow_tool()
+    tools = [slow if x.name == "run_tests" else x for x in tools]
+    kill_dir = tmp_path / "kill"
+    kill = m.FakeKillSwitch(kill_dir)
+
+    def press_kill():  # like the dashboard's Kill button: a flag file
+        kill_dir.mkdir(parents=True, exist_ok=True)
+        (kill_dir / "ALL.kill").write_text("test")
+
+    threading.Timer(0.5, press_kill).start()
+    start = t.monotonic()
+    res = m.run(mock_event("risky"), mock=True, trace_dir=tmp_path, run_id="r_k", tools=tools, kill=kill)
+    assert res.status == "killed", res.summary
+    assert t.monotonic() - start < 3 and stop.is_set()

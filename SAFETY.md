@@ -121,8 +121,19 @@ with real gaps divided by N (each capped at 2 s; `0` shows them all at once), an
 
 ## 4. Kill switch
 
-`FileKillSwitch` ([src/safety/killswitch.py](src/safety/killswitch.py)). A killed run stops
-**before its next tool call**. The pending call is cancelled, **one** `kill` event is traced
+`FileKillSwitch` ([src/safety/killswitch.py](src/safety/killswitch.py)). A kill stops the run
+**mid-call**, not just before the next one:
+
+- **A read call that is running is cancelled.** `src/main.py` runs every read on a worker
+  thread and checks the switch every 0.2 s. A running `run_tests` has its Docker container
+  killed (`docker kill`), and the call returns `killed: ... cancelled mid-call` at once.
+- **A Groq rate-limit backoff** (up to a minute) checks the switch every 0.25 s and ends
+  the run at once.
+- **A write that has already been sent to GitHub is let finish.** It takes about a
+  second, and cutting it off would leave the trace unsure whether the comment or commit
+  landed. A write that hasn't started is cancelled.
+
+The pending call is cancelled, **one** `kill` event is traced
 (`source`: file, all, signal or error; `by`; redacted `reason`), and the run ends with status
 `killed`. That's exit code 0, because a kill is a clean stop, not a crash. The same switch is
 passed to the guard, so after a kill **every** tool call is refused with a `killed:` reason,
@@ -134,6 +145,17 @@ Ways to trigger it:
   `python -m src.safety kill <run_id|ALL> --reason "looks wrong"`, `python -m src.safety status [<run_id>]`,
   and `python -m src.safety clear <run_id|ALL>`.
 - **Dashboard:** the Kill button (above) writes the same flag file.
+- **From the PR, on GitHub (remote kill):** add the label **`agentware:stop`** to the PR,
+  from the browser or the GitHub phone app. In real mode the kill switch checks the PR's
+  labels every 3 s ([src/safety/remote_kill.py](src/safety/remote_kill.py)), so the run is
+  killed within about 3 s, even mid-call. The trace's `kill` event says who added it
+  (`by: github:@login`).
+  - Only people with write or triage access can add labels, and PR text can't.
+  - The label stays on the PR, so later runs on that PR are killed at their first check
+    until someone removes it.
+  - Set `AGENTWARE_STOP_LABEL` to use another label name.
+  - If GitHub can't be reached, the label check reports "not killed" and the other
+    triggers still work.
 - **In Actions:** cancel the workflow run. Cancelling sends SIGINT. `src/main.py` installs
   signal handlers that latch the kill, so the run ends `killed` at its next check, and the
   trace summary and upload steps still run: the `kill` event lands in the run's artifacts. A
