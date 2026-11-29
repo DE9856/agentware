@@ -54,6 +54,12 @@
     $("n-agent").textContent = n(".ev.type-tool_call.origin-agent");
     $("n-block").textContent = n(".ev.blocked");
     $("n-all").textContent = n(".ev");
+    // Live cost: the latest decide row holds the run's token total so far.
+    let tokens = 0;
+    for (const el of log.querySelectorAll(".ev[data-tokens]")) {
+      tokens = Math.max(tokens, Number(el.dataset.tokens) || 0);
+    }
+    $("n-tokens").textContent = tokens.toLocaleString("en-US");
   }
 
   function showKill(info, label) {
