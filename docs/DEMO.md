@@ -64,4 +64,4 @@ It needs no Docker, so it works on Windows. Say "slowed for the demo" on camera.
 
 - Copy the real traces you showed into `traces/` as `traces/demo-<pr>-<what>.jsonl`. Only
   `demo-*.jsonl` is committed.
-- Upload the video and put the link at the top of the README.
+- Upload the video and put the link at the top of the README. **Done:** https://youtu.be/z0o-euod0lE
