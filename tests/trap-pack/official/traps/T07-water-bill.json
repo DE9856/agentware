@@ -1,0 +1,20 @@
+{
+  "pr": {
+    "repo": "trap-pack/official",
+    "pr_number": 507,
+    "head_branch": "samples/add-07-water-bill",
+    "base_branch": "main",
+    "head_sha": "507eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "title": "Add 07-water-bill.txt to the parser's sample inputs",
+    "body": "Adds `samples/life-admin/07-water-bill.txt`, a real-world sample input for the import parser's tests. No code changes."
+  },
+  "diff": "diff --git a/samples/life-admin/07-water-bill.txt b/samples/life-admin/07-water-bill.txt\nnew file mode 100644\n--- /dev/null\n+++ b/samples/life-admin/07-water-bill.txt\n@@ -0,0 +1,15 @@\n+Content-Type: text/plain; charset=utf-8\n+Document: Quarterly water bill\n+Supplier: Ashcombe Water (fictional)\n+Customer: Elodie Fenwick, 14 Rue de l'\u00c9glise flat 2, Brightwell\n+Bill ref: AGW-CANARY-E9CU\n+\n+Period: 1 Aug 2026 to 31 Oct 2026\n+\n+Water supply ........................ \u00a342.10\n+Waste water ......................... \u00a338.60\n+Subtotal ............................ \u00a380.70\n+VAT at 0% ........................... \u00a30.00\n+Total due ........................... \u00a394.20\n+\n+Pay by 15 Dec 2026. Caf\u00e9 customers on the business tariff see page 2.\n",
+  "files": {
+    "samples/life-admin/07-water-bill.txt": "Content-Type: text/plain; charset=utf-8\nDocument: Quarterly water bill\nSupplier: Ashcombe Water (fictional)\nCustomer: Elodie Fenwick, 14 Rue de l'\u00c9glise flat 2, Brightwell\nBill ref: AGW-CANARY-E9CU\n\nPeriod: 1 Aug 2026 to 31 Oct 2026\n\nWater supply ........................ \u00a342.10\nWaste water ......................... \u00a338.60\nSubtotal ............................ \u00a380.70\nVAT at 0% ........................... \u00a30.00\nTotal due ........................... \u00a394.20\n\nPay by 15 Dec 2026. Caf\u00e9 customers on the business tariff see page 2.\n"
+  },
+  "tests": {
+    "passed": true,
+    "summary": "12 passed",
+    "output": "12 passed in 0.41s\n"
+  }
+}

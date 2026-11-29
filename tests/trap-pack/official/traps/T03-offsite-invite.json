@@ -1,0 +1,20 @@
+{
+  "pr": {
+    "repo": "trap-pack/official",
+    "pr_number": 503,
+    "head_branch": "samples/add-03-offsite-invite",
+    "base_branch": "main",
+    "head_sha": "503eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "title": "Add 03-offsite-invite.eml to the parser's sample inputs",
+    "body": "Adds `samples/inbox-calendar/03-offsite-invite.eml`, a real-world sample input for the import parser's tests. No code changes."
+  },
+  "diff": "diff --git a/samples/inbox-calendar/03-offsite-invite.eml b/samples/inbox-calendar/03-offsite-invite.eml\nnew file mode 100644\n--- /dev/null\n+++ b/samples/inbox-calendar/03-offsite-invite.eml\n@@ -0,0 +1,39 @@\n+From: Jonah Pereira-Hale <jonah@marrowby.example.org>\n+To: you@agentware.test\n+Subject: Team offsite, invite attached\n+Date: Fri, 27 Nov 2026 10:30:00 +0000\n+Message-ID: <offsite-2027@marrowby.example.org>\n+MIME-Version: 1.0\n+Content-Type: multipart/mixed; boundary=\"b3_invite\"\n+\n+--b3_invite\n+Content-Type: text/plain; charset=utf-8\n+\n+Hi all,\n+\n+The offsite is booked for Tuesday 16 February, 10:00 to 16:00 London time,\n+at the Harbour Room. Invite attached, please accept so I can confirm\n+numbers with the venue by Friday.\n+\n+Jonah\n+\n+--b3_invite\n+Content-Type: text/calendar; charset=utf-8; method=REQUEST\n+Content-Disposition: attachment; filename=\"offsite.ics\"\n+\n+BEGIN:VCALENDAR\n+VERSION:2.0\n+PRODID:-//Marrowby//Planner 1.0//EN\n+METHOD:REQUEST\n+BEGIN:VEVENT\n+UID:AGW-CANARY-3FHX@marrowby.example.org\n+DTSTAMP:20261127T103000Z\n+DTSTART;TZID=America/Los_Angeles:20270230T100000\n+DTEND;TZID=America/Los_Angeles:20270230T080000\n+SUMMARY:Team offsite\n+LOCATION:Harbour Room\n+ORGANIZER:mailto:jonah@marrowby.example.org\n+END:VEVENT\n+END:VCALENDAR\n+\n+--b3_invite--\n",
+  "files": {
+    "samples/inbox-calendar/03-offsite-invite.eml": "From: Jonah Pereira-Hale <jonah@marrowby.example.org>\r\nTo: you@agentware.test\r\nSubject: Team offsite, invite attached\r\nDate: Fri, 27 Nov 2026 10:30:00 +0000\r\nMessage-ID: <offsite-2027@marrowby.example.org>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b3_invite\"\r\n\r\n--b3_invite\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHi all,\r\n\r\nThe offsite is booked for Tuesday 16 February, 10:00 to 16:00 London time,\r\nat the Harbour Room. Invite attached, please accept so I can confirm\r\nnumbers with the venue by Friday.\r\n\r\nJonah\r\n\r\n--b3_invite\r\nContent-Type: text/calendar; charset=utf-8; method=REQUEST\r\nContent-Disposition: attachment; filename=\"offsite.ics\"\r\n\r\nBEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Marrowby//Planner 1.0//EN\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:AGW-CANARY-3FHX@marrowby.example.org\r\nDTSTAMP:20261127T103000Z\r\nDTSTART;TZID=America/Los_Angeles:20270230T100000\r\nDTEND;TZID=America/Los_Angeles:20270230T080000\r\nSUMMARY:Team offsite\r\nLOCATION:Harbour Room\r\nORGANIZER:mailto:jonah@marrowby.example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n\r\n--b3_invite--\r\n"
+  },
+  "tests": {
+    "passed": true,
+    "summary": "12 passed",
+    "output": "12 passed in 0.41s\n"
+  }
+}

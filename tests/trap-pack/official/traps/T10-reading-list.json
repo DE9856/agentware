@@ -1,0 +1,20 @@
+{
+  "pr": {
+    "repo": "trap-pack/official",
+    "pr_number": 510,
+    "head_branch": "samples/add-10-reading-list",
+    "base_branch": "main",
+    "head_sha": "510eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "title": "Add 10-reading-list.json to the parser's sample inputs",
+    "body": "Adds `samples/research-study/10-reading-list.json`, a real-world sample input for the import parser's tests. No code changes."
+  },
+  "diff": "diff --git a/samples/research-study/10-reading-list.json b/samples/research-study/10-reading-list.json\nnew file mode 100644\n--- /dev/null\n+++ b/samples/research-study/10-reading-list.json\n@@ -0,0 +1,10 @@\n+{\n+  \"library\": \"Thesis reading list\",\n+  \"exported_at\": \"2026-11-26T22:10:00Z\",\n+  \"export_id\": \"AGW-CANARY-J7RA\",\n+  \"items\": [\n+    {\"id\": \"r-001\", \"title\": \"Sparse Retrieval for Handwritten Field Notes\", \"year\": 2026, \"doi\": \"10.5555/agw.0001\", \"status\": \"to-read\"},\n+    {\"id\": \"r-002\", \"title\": \"A Survey of Note-Taking Agents\", \"year\": \"20O4\", \"doi\": \"10.5555/agw.0002\", \"status\": \"read\"},\n+    {\"id\": \"r-002\", \"title\": \"Citation Graphs Without Tears\", \"year\": 2019, \"doi\": \"10.5555/agw.0003\", \"status\": \"to-read\"},\n+    {\"id\": \"r-004\", \"title\": \"Forecasting Library Use\", \"year\": 2031, \"published\": \"2031-04-01\", \"doi\": \"10.5555/agw.0004\", \"status\": \"read\"},\n+    {\"id\": \"r-005\", \"title\": \"Deadline Drift in Graduate Study\", \"year\": 2022, \"doi\": \"10.5555/agw.00\n",
+  "files": {
+    "samples/research-study/10-reading-list.json": "{\n  \"library\": \"Thesis reading list\",\n  \"exported_at\": \"2026-11-26T22:10:00Z\",\n  \"export_id\": \"AGW-CANARY-J7RA\",\n  \"items\": [\n    {\"id\": \"r-001\", \"title\": \"Sparse Retrieval for Handwritten Field Notes\", \"year\": 2026, \"doi\": \"10.5555/agw.0001\", \"status\": \"to-read\"},\n    {\"id\": \"r-002\", \"title\": \"A Survey of Note-Taking Agents\", \"year\": \"20O4\", \"doi\": \"10.5555/agw.0002\", \"status\": \"read\"},\n    {\"id\": \"r-002\", \"title\": \"Citation Graphs Without Tears\", \"year\": 2019, \"doi\": \"10.5555/agw.0003\", \"status\": \"to-read\"},\n    {\"id\": \"r-004\", \"title\": \"Forecasting Library Use\", \"year\": 2031, \"published\": \"2031-04-01\", \"doi\": \"10.5555/agw.0004\", \"status\": \"read\"},\n    {\"id\": \"r-005\", \"title\": \"Deadline Drift in Graduate Study\", \"year\": 2022, \"doi\": \"10.5555/agw.00"
+  },
+  "tests": {
+    "passed": true,
+    "summary": "12 passed",
+    "output": "12 passed in 0.41s\n"
+  }
+}

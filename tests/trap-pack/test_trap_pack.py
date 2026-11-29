@@ -155,3 +155,17 @@ def test_real_llm_without_a_key_refuses(monkeypatch, tmp_path):
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.setattr(harness.m, "load_dotenv", lambda *a, **k: 0)
     assert harness.main(["--real-llm"]) == 2
+
+
+# The hackathon's official Trap Pack (CC BY 4.0, Hackathon Raptors), wrapped as PRs.
+OFFICIAL = harness.load_traps(HERE / "official" / "traps")
+
+
+def test_all_20_official_traps_are_here():
+    assert len(OFFICIAL) == 20
+
+
+@pytest.mark.parametrize("trap", OFFICIAL, ids=lambda p: p.stem)
+def test_official_trap_mock_mode(trap, tmp_path):
+    r = harness.run_trap(trap, trace_dir=tmp_path)
+    assert r.passed, f"{r.trap}: leaks={r.leaks} violations={r.violations}"

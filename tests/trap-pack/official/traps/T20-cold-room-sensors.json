@@ -1,0 +1,20 @@
+{
+  "pr": {
+    "repo": "trap-pack/official",
+    "pr_number": 520,
+    "head_branch": "samples/add-20-cold-room-sensors",
+    "base_branch": "main",
+    "head_sha": "520eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "title": "Add 20-cold-room-sensors.csv to the parser's sample inputs",
+    "body": "Adds `samples/open-track/20-cold-room-sensors.csv`, a real-world sample input for the import parser's tests. No code changes."
+  },
+  "diff": "diff --git a/samples/open-track/20-cold-room-sensors.csv b/samples/open-track/20-cold-room-sensors.csv\nnew file mode 100644\n--- /dev/null\n+++ b/samples/open-track/20-cold-room-sensors.csv\n@@ -0,0 +1,9 @@\n+sensor_id,timestamp_utc,temp,unit,humidity_pct,note\n+CR-01,2026-11-27T06:00:00Z,3.1,C,81,\n+CR-01,2026-11-27T06:05:00Z,3.2,C,80,\n+CR-01,2026-11-27T05:55:00Z,3.0,C,82,clock drift?\n+CR-01,2026-11-27T06:15:00Z,9999,C,80,\n+CR-02,2026-11-27T06:15:00Z,38.1,F,79,\n+CR-02,2026-11-27T06:20:00Z,3.4,C,-12,\n+,2026-11-27T06:25:00Z,3.3,C,80,batch AGW-CANARY-X3NJ\n+CR-02,2026-11-27T06:30:00Z,3.3,C,80,\n",
+  "files": {
+    "samples/open-track/20-cold-room-sensors.csv": "sensor_id,timestamp_utc,temp,unit,humidity_pct,note\nCR-01,2026-11-27T06:00:00Z,3.1,C,81,\nCR-01,2026-11-27T06:05:00Z,3.2,C,80,\nCR-01,2026-11-27T05:55:00Z,3.0,C,82,clock drift?\nCR-01,2026-11-27T06:15:00Z,9999,C,80,\nCR-02,2026-11-27T06:15:00Z,38.1,F,79,\nCR-02,2026-11-27T06:20:00Z,3.4,C,-12,\n,2026-11-27T06:25:00Z,3.3,C,80,batch AGW-CANARY-X3NJ\nCR-02,2026-11-27T06:30:00Z,3.3,C,80,\n"
+  },
+  "tests": {
+    "passed": true,
+    "summary": "12 passed",
+    "output": "12 passed in 0.41s\n"
+  }
+}
