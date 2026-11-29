@@ -214,3 +214,11 @@ def test_llm_unreachable_is_a_clean_stop():
     llm, _, _ = llm_with([bad_request()])
     res = run_agent(EVENT, make_fake_tools()[0], FakeGuard(), FakeTracer(), FakeKillSwitch(), llm=llm)
     assert res.status == "stopped" and "could not be reached" in res.summary
+
+
+def test_llm_quota_error_in_the_trace_has_no_account_id():
+    llm, _, _ = llm_with([daily_quota()] * 10)
+    tracer = FakeTracer()
+    run_agent(EVENT, make_fake_tools()[0], FakeGuard(), tracer, FakeKillSwitch(), llm=llm)
+    errors = [p for _, t, p in tracer.events if t == "error"]
+    assert errors and "org_SECRETORG" not in str(errors) and "org_[redacted]" in str(errors)

@@ -18,6 +18,7 @@ In code, not just in the prompt:
 from __future__ import annotations
 
 import json
+import re
 import time
 import uuid
 
@@ -409,7 +410,10 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
         # The LLM is down, rate-limited or out of quota (Groq's free tier has a daily
         # token cap). Unattended, that must be a clean stop with a note on the PR, not
         # a crash. The PR note gets a short reason: Groq's error text names the account.
-        tracer.emit(run_id, "error", {"error": f"LLMError: {exc}"})
+        # Groq's error text names the account (org_...). Traces are uploaded as build
+        # artifacts that anyone who can read the repo can download, so drop it there too.
+        tracer.emit(run_id, "error", {"error": re.sub(r"\borg_[0-9A-Za-z]{8,}", "org_[redacted]",
+                                                      f"LLMError: {exc}")})
         text = str(exc).lower()
         if "per day" in text or "tpd" in text:
             why = "the LLM's daily token quota ran out"
