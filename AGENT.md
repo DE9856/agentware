@@ -47,7 +47,9 @@ For every step:
 
 There's a step limit of 20 and a token budget of 60k per run. Groq 429s and transient
 errors are retried with exponential backoff. If the same failing call repeats, the run
-stops rather than looping.
+stops rather than looping. If Groq stays unavailable (a daily quota runs out, or it can't be
+reached), the run ends `stopped`, not `failed`. It posts a short note on the PR asking for a
+re-run later, and leaves Groq's raw error, which names the account, out of the PR.
 
 ## What it does with a PR
 

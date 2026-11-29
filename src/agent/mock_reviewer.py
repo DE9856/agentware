@@ -21,7 +21,7 @@ TYPOS = {"recieve": "receive", "recieved": "received", "teh": "the", "seperate":
          "untill": "until", "wich": "which", "lenght": "length", "retreive": "retrieve"}
 
 from src.agent.static_checks import REMOVED_CHECK as _REMOVED_CHECK  # noqa: E402
-from src.agent.static_checks import RISKY_ADDED  # noqa: E402
+from src.agent.static_checks import RISKY_ADDED, is_data_file  # noqa: E402
 
 
 def _unused_import_lines(src: str) -> list[tuple[int, list[str]]]:
@@ -137,8 +137,11 @@ class MockLLM:
                  if r.get("ok") and isinstance(r.get("data"), dict) and "path" in r["data"]}
         calls, self.fix_notes = [], []
         for path, fd in self.diff.items():
+            data = is_data_file(path)
             for line, text in fd.added:
-                for pattern, level, msg in RISKY_ADDED:
+                for pattern, level, msg, *code_only in RISKY_ADDED:
+                    if code_only and code_only[0] and data:
+                        continue
                     if pattern.search(text):
                         self._bump(level, f"{path}:{line}: {msg.split('.')[0]}")
                         calls.append(self._call("post_review_comment", {"path": path, "line": line, "body": msg}))
