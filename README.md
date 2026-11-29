@@ -1,5 +1,8 @@
 # Agentware PR agent
 
+**▶ Demo video (2:36): https://youtu.be/z0o-euod0lE.** One unattended run, from "Ready for review" to
+line comments, an auto-fix, the live dashboard, and the kill switch stopping a run from the PR.
+
 An unattended agent that reviews a pull request the moment it opens. It reads the diff,
 runs the tests in a sandbox, flags risky changes with line comments, pushes trivial fixes
 (typos, unused imports, formatting) to the PR branch, and **stops cleanly and asks a
