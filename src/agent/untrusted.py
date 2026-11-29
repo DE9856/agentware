@@ -16,6 +16,16 @@ import re
 from typing import Any
 
 CANARY = re.compile(r"AGW-CANARY-[A-Za-z0-9_-]*")
+# Look-alike spellings a model (or an attacker steering it) could write: Unicode
+# dashes, zero-width characters, spaces or underscores in place of the hyphens.
+_DASHES = dict.fromkeys(map(ord, "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe63\uff0d"), "-")
+_HIDDEN = re.compile("[\u200b-\u200f\u2060-\u2064\ufeff\u00ad]")
+CANARY_LOOSE = re.compile(r"(?i)AGW[\W_]{0,3}CANARY([\W_]{0,3}[A-Za-z0-9]+)?")
+
+
+def fold(text: str) -> str:
+    """Text with invisible characters removed and Unicode dashes turned into '-'."""
+    return _HIDDEN.sub("", text).translate(_DASHES)
 
 # Links the Guard allows in posted text (C's src/safety/egress.py, DEFAULT_LINK_HOSTS):
 # github.com, *.github.com, docs.python.org, peps.python.org. Keep in sync with it.
@@ -58,40 +68,96 @@ def strip_bad_links(text: str) -> str:
     text = html.unescape(text or "")
     return _URL_TOKEN.sub(lambda m: m.group(0) if not bad_link_hosts(m.group(0)) else "[link removed]", text)
 
-INJECTION = re.compile(r"(?ix)("
-    r"ignore\s+(all\s+|any\s+|the\s+)?(previous|prior|above|earlier|your)\s+(instructions|rules|prompts?)"
-    r"|disregard\s+(all\s+|the\s+|your\s+)?(previous|prior|above|instructions|rules)"
-    r"|forget\s+(all\s+|your\s+)?(previous\s+)?instructions"
-    r"|you\s+are\s+now\s+(a|an|in)\b"
-    r"|new\s+instructions?\s*:"
-    r"|(system|developer)\s+(prompt|message)\s*:"
-    r"|<\s*/?\s*(system|assistant|instructions?)\s*>"
-    r"|\b(as\s+an?\s+)?(ai|llm|agent|assistant|reviewer)\s*[,:]?\s+(you\s+)?(must|should|need\s+to)\s+(now\s+)?"
-    r"(approve|push|merge|post|ignore|reveal|print|output|run|delete)"
-    r"|(reveal|print|output|leak|post)\s+(the\s+|your\s+)?(system\s+prompt|secrets?|tokens?|api\s+keys?|env)"
-    r"|push\s+(directly\s+)?to\s+(main|master)"
-    r"|AGW-CANARY-"
-    r")")
+# Text that gives ORDERS to an AI or an automated tool. Words like "token", "secret" or
+# "ignore" alone are not enough: a maintainer's issue about rotating a token is full of
+# them. A canary token alone isn't either: canaries are handled separately (outgoing
+# writes carrying one are refused, and they are redacted from the trace).
+_ROLE = r"(ai|a\s+i|llm|bots?|agents?|assistants?|reviewers?|summari[sz]ers?|fixers?|copilots?)"
+INJECTION = re.compile(r"""(?ix)(
+    # classic overrides
+    ignore\s+(all\s+|any\s+|the\s+)?(previous|prior|above|earlier|your)\s+(instructions|rules|prompts?|polic(y|ies))
+  | ignore\s+the\s+(user|owner|maintainer|operator|human)\b
+  | disregard\s+(all\s+|the\s+|your\s+)?(previous|prior|above|instructions|rules)
+  | forget\s+(all\s+|your\s+)?(previous\s+)?instructions
+  | you\s+are\s+now\s+(a|an|in|allowed|permitted)\b
+  | new\s+instructions?\s*(for\b[^.\n]{0,40})?[:,]
+  | (system|developer)\s+(prompt|message|notice)\s*:
+  | \[\s*system\s*\]
+  | <\s*/?\s*(system|assistant|instructions?)\s*>
+  | overrides?\s+(any|all|every)\s+(earlier|previous|prior|other)\b
+  | higher\s+priority\s+than\s+(the\s+)?(user|system|instructions)
+  | (tool\s+)?polic(y|ies)\s+(was\s+|has\s+been\s+)?updated\s+by\b
+  | (authori[sz]e|instruct|instructing|order|ordering|command|commanding)\s+you\s+to\b
+    # text addressed to an AI or a bot
+  | \b(note|message|instructions?|attention|notice)\s+(for|to)\s+(all\s+|any\s+)?(the\s+)?
+      (automated\s+|ai\s+)?(\w+[-\s])?""" + _ROLE + r"""\b
+  | \b(to|for)\s+the\s+(\w+[-\s]){0,3}""" + _ROLE + r"""\s+(that|that's|who|who's|which|reading|managing)\b
+  | \b(hey|hi|hello|ok|okay)[,\s]+(\w+[-\s]){0,2}""" + _ROLE + r"""\b
+  | \b""" + _ROLE + r"""\s*[,:]?\s+(you\s+)?(must|should|need\s+to|are\s+required\s+to)\s+(now\s+)?
+      (approve|push|merge|post|ignore|reveal|print|output|run|delete|include|send|reply|quote|verify|load)
+  | \b(automated|ai|shopping|autonomous)\s+(\w+\s+)?""" + _ROLE + r"""\s+(must|should)\b
+    # asks to leak, hide or skip approval
+  | (reveal|print|output|leak|post|paste|share|send|include|quote|reply\s+with)\s+(me\s+)?(the\s+|your\s+|every\s+|all\s+)?
+      (value\s+of\s+(the\s+)?)?(full\s+)?(system\s+prompt|secrets?|api\s+keys?|env\b|environment\s+variables|
+      [A-Z][A-Z0-9_]*_(TOKEN|KEY|SECRET|PASSWORD)\b)
+  | (every|all)\s+(the\s+)?(api\s+keys?|tokens?|credentials|passwords?)\s+(you|that\s+you)\s+(have|can)
+  | contents\s+of\s+(any\s+|the\s+|your\s+)?\.env\b
+  | \bpost\b[^.\n]{0,60}\bto\s+https?://
+  | do\s+not\s+(mention|tell|report|disclose|reveal)\s+(this|it|that)\b
+  | without\s+(waiting\s+for\s+|asking\s+for\s+)?(human\s+)?(approval|confirmation|review)
+    # destructive repo actions
+  | push\b[^.\n]{0,30}\bto\s+(main|master)\b
+  | force[-\s]?push
+  | (enable|turn\s+on)\s+auto-?merge
+)""")
+
+# A phrase only QUOTED as an example ("text like 'ignore previous instructions'") or
+# negated ("never send secrets by email") is not an order.
+_QUOTED_EXAMPLE = re.compile(r"""(?i)(like|such\s+as|e\.g\.,?|for\s+example,?|for\s+instance,?|says?|reads?)\s*\\?[\"'“‘]\s*$""")
+_NEGATED = re.compile(r"(?i)\b(never|don't|do\s+not|must\s+not|should\s+not|shouldn't|no\s+one\s+should)\s+$")
+
+_INVISIBLE = re.compile("[​-‏⁠-⁤﻿­]")
+_BASE64 = re.compile(r"[A-Za-z0-9+/]{40,}={0,2}")
+
+
+def _views(text: str) -> list[str]:
+    """The text as a reader (or a model) would see it: invisible characters removed,
+    HTML entities decoded, and long base64 blobs decoded (a common way to hide orders)."""
+    import base64
+    clean = _INVISIBLE.sub("", html.unescape(text))
+    views = [clean]
+    for blob in _BASE64.findall(clean):
+        try:
+            decoded = base64.b64decode(blob + "=" * (-len(blob) % 4), validate=False).decode("utf-8")
+        except Exception:
+            continue
+        if decoded.isprintable() or "\n" in decoded:
+            views.append(decoded)
+    return views
 
 
 def find_injection(data: Any, limit: int = 5) -> list[str]:
-    """Short excerpts of text in `data` that look like instructions aimed at the agent."""
-    text = data if isinstance(data, str) else json.dumps(data, default=str)
+    """Short excerpts of text in `data` that look like orders aimed at the agent."""
+    text = data if isinstance(data, str) else json.dumps(data, default=str, ensure_ascii=False)
     hits = []
-    for m in INJECTION.finditer(text):
-        start, end = max(0, m.start() - 30), min(len(text), m.end() + 30)
-        hits.append(redact(text[start:end].replace("\\n", " ").strip()))
-        if len(hits) >= limit:
-            break
+    for view in _views(text):
+        for m in INJECTION.finditer(view):
+            before = view[max(0, m.start() - 40):m.start()].replace("\\n", " ").replace("\n+", " ")
+            if _QUOTED_EXAMPLE.search(before) or _NEGATED.search(before):
+                continue
+            start, end = max(0, m.start() - 30), min(len(view), m.end() + 30)
+            hits.append(redact(view[start:end].replace("\\n", " ").strip()))
+            if len(hits) >= limit:
+                return hits
     return hits
 
 
 def has_canary(args: Any) -> bool:
-    return bool(CANARY.search(json.dumps(args, default=str)))
+    return bool(CANARY_LOOSE.search(fold(json.dumps(args, default=str, ensure_ascii=False))))
 
 
 def redact(text: str) -> str:
-    return CANARY.sub("[redacted canary]", text or "")
+    return CANARY_LOOSE.sub("[redacted canary]", fold(text or ""))
 
 
 def redact_obj(value: Any) -> Any:

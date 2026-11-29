@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import threading
 import uuid
 from pathlib import Path
 from typing import Callable
@@ -89,8 +90,28 @@ def pytest_cmd(docker: str, image: str, name: str, src: Path, deps: Path) -> lis
             image, "python", "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider"]
 
 
+# Containers running right now (name -> docker binary), so the kill switch can stop
+# them mid-run (cancel_running) instead of waiting for the tests to finish.
+_ACTIVE: dict[str, str] = {}
+_ACTIVE_LOCK = threading.Lock()
+
+
+def cancel_running(runner: Runner = subprocess.run) -> list[str]:
+    """`docker kill` every sandbox container still running. Never raises. Returns their names."""
+    with _ACTIVE_LOCK:
+        active = list(_ACTIVE.items())
+    for name, docker in active:
+        try:
+            runner([docker, "kill", name], capture_output=True, text=True, timeout=30)
+        except Exception:
+            pass  # already gone, or docker is unreachable: nothing more we can do
+    return [name for name, _ in active]
+
+
 def _run(cmd: list[str], timeout: int, name: str, docker: str, runner: Runner) -> tuple[int | None, str]:
     """Run a container. Returns (exit_code, output); exit_code None means it timed out."""
+    with _ACTIVE_LOCK:
+        _ACTIVE[name] = docker
     try:
         proc = runner(cmd, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
@@ -98,6 +119,9 @@ def _run(cmd: list[str], timeout: int, name: str, docker: str, runner: Runner) -
         out = exc.stdout or ""
         out = out.decode(errors="replace") if isinstance(out, bytes) else out
         return None, out
+    finally:
+        with _ACTIVE_LOCK:
+            _ACTIVE.pop(name, None)
     return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
 
 

@@ -179,3 +179,38 @@ def test_run_survives_tool_use_failed_and_traces_it():
     res = run_agent(EVENT, tools, FakeGuard(), tracer, FakeKillSwitch(), llm=llm)
     assert res.status == "done" and repo.summaries[0].startswith("**Risk: low**")
     assert max(p.get("llm_tool_use_retries", 0) for _, t, p in tracer.events if t == "decide") == 1
+
+
+def test_kill_during_a_rate_limit_backoff_ends_the_run_at_once():
+    """A 429 with Retry-After: 30 would wait 30 s. A kill during the wait must not."""
+    import time
+
+    client = FakeClient([rate_limit(retry_after=30), completion("never reached")])
+    llm = GroqLLM(model="test-model", client=client)  # the real time.sleep
+    start = time.monotonic()
+    res = run_agent(EVENT, make_fake_tools()[0], FakeGuard(), FakeTracer(), FakeKillSwitch(kill_after=1), llm=llm)
+    assert res.status == "killed"
+    assert time.monotonic() - start < 2 and len(client.calls) == 1
+
+
+def daily_quota():
+    resp = httpx.Response(429, request=httpx.Request("POST", "https://api.groq.com/x"))
+    return groq.RateLimitError("Rate limit reached for model in organization org_SECRETORG on tokens per day "
+                               "(TPD): Limit 200000", response=resp, body=None)
+
+
+def test_llm_out_of_quota_is_a_clean_stop_with_a_note_on_the_pr():
+    """Unattended: Groq's daily cap must end 'stopped' with a PR note, not 'failed'."""
+    llm, _, _ = llm_with([daily_quota()] * 10)
+    tools, repo = make_fake_tools()
+    res = run_agent(EVENT, tools, FakeGuard(), FakeTracer(), FakeKillSwitch(), llm=llm)
+    assert res.status == "stopped", res.summary
+    assert "daily token quota" in res.summary
+    assert len(repo.summaries) == 1 and "Re-run" in repo.summaries[0]
+    assert "org_SECRETORG" not in repo.summaries[0]          # the account id stays out of the PR
+
+
+def test_llm_unreachable_is_a_clean_stop():
+    llm, _, _ = llm_with([bad_request()])
+    res = run_agent(EVENT, make_fake_tools()[0], FakeGuard(), FakeTracer(), FakeKillSwitch(), llm=llm)
+    assert res.status == "stopped" and "could not be reached" in res.summary

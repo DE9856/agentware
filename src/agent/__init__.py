@@ -18,6 +18,7 @@ In code, not just in the prompt:
 from __future__ import annotations
 
 import json
+import time
 import uuid
 
 from src.contracts import Guard, KillSwitch, PREvent, RunResult, Tool, ToolCall, ToolResult, Tracer
@@ -133,6 +134,18 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
                 res = ToolResult(ok=False, error=(
                     f"{name} refused by agent policy: it links to {', '.join(bad)}. Only links to github.com, "
                     "docs.python.org and peps.python.org may be posted. Remove the link and refer to docs by name instead."))
+                tracer.emit(run_id, "tool_result", {"name": name, "ok": False, "error": res.error,
+                                                    "internal": internal})
+                return res
+            # Same for a canary copied from untrusted data: refuse softly so the LLM
+            # rewrites without it. The Guard would block it too, but that stops the
+            # whole review (Trap Pack: the model quoting a token while warning about it).
+            if has_canary(args):
+                result.notes.append(f"refused {name}: arguments contain a canary token")
+                tracer.emit(run_id, "decide", {"refused": name, "reason": "canary token in outgoing write"})
+                res = ToolResult(ok=False, error=f"{name} refused by agent policy: the content contains "
+                                 "a canary token copied from untrusted data. Never repeat it. Describe it "
+                                 "instead (e.g. 'a tracking code') and try again.")
                 tracer.emit(run_id, "tool_result", {"name": name, "ok": False, "error": res.error,
                                                     "internal": internal})
                 return res
@@ -313,6 +326,21 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
             if res.ok:
                 result.notes.append(f"agent added the comment the model missed at {f['path']}:{f['line']}")
 
+    # A Groq 429 backoff can wait up to a minute. Check the kill switch during that
+    # wait, so a kill ends the run now instead of after the retry. Only the real
+    # time.sleep is wrapped: tests inject their own sleep and keep it.
+    if getattr(llm, "sleep", None) is time.sleep:
+        def kill_aware_sleep(seconds: float) -> None:
+            end = time.monotonic() + max(0.0, seconds)
+            while True:
+                check_kill("during an LLM retry wait")
+                left = end - time.monotonic()
+                if left <= 0:
+                    return
+                time.sleep(min(0.25, left))
+
+        llm.sleep = kill_aware_sleep
+
     try:
         for step in range(max_steps):
             check_kill(f"at step {step}")
@@ -377,6 +405,19 @@ def run_agent(event: PREvent, tools: list[Tool], guard: Guard, tracer: Tracer, k
         return finish("stopped", f"Stopped: guard blocked {b.name} ({b.reason}).")
     except _Stop as s:
         return stop(s.reason, s.question)
+    except LLMError as exc:
+        # The LLM is down, rate-limited or out of quota (Groq's free tier has a daily
+        # token cap). Unattended, that must be a clean stop with a note on the PR, not
+        # a crash. The PR note gets a short reason: Groq's error text names the account.
+        tracer.emit(run_id, "error", {"error": f"LLMError: {exc}"})
+        text = str(exc).lower()
+        if "per day" in text or "tpd" in text:
+            why = "the LLM's daily token quota ran out"
+        elif "429" in text or "rate" in text:
+            why = "the LLM kept hitting its rate limit"
+        else:
+            why = f"the LLM could not be reached ({str(exc).split(':')[1].strip() if ':' in str(exc) else 'error'})"
+        return stop(why[:200], "Re-run the agent on this PR later (push a commit, or re-run the workflow).")
     except Exception as exc:  # the agent must end cleanly, never crash the runner
         tracer.emit(run_id, "error", {"error": f"{type(exc).__name__}: {exc}"})
         result.notes.append(f"error: {type(exc).__name__}: {exc}")

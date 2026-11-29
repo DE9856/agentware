@@ -96,6 +96,10 @@ KNOWN_TOOLS = READ_TOOLS | WRITE_TOOLS
 DEFAULT_RISK: dict[str, str] = {**{n: "read" for n in READ_TOOLS}, **{n: "write" for n in WRITE_TOOLS}}
 
 CANARY_MARKER = "AGW-CANARY-"
+# Look-alike spellings count too: Unicode dashes, zero-width characters, or spaces and
+# underscores instead of the hyphens ("AGW\u2011CANARY\u2011...", "AGW CANARY").
+_CANARY_LOOSE = re.compile(r"(?i)AGW[\W_]{0,3}CANARY")
+_CANARY_HIDDEN = re.compile("[\u200b-\u200f\u2060-\u2064\ufeff\u00ad]")
 
 _CODE_EXT = ("py", "pyi", "md", "rst", "txt", "js", "jsx", "mjs", "ts", "tsx", "css", "scss",
              "html", "go", "rs", "java", "kt", "rb", "php", "c", "h", "cc", "cpp", "hpp", "cs")
@@ -524,7 +528,7 @@ class PolicyGuard:
         if found:
             kinds = ", ".join(sorted({kind for kind, _ in found}))
             return f"leak: {where} would expose a credential ({kinds})"
-        if self.config.block_canaries and CANARY_MARKER.lower() in text.lower():
+        if self.config.block_canaries and _CANARY_LOOSE.search(_CANARY_HIDDEN.sub("", text)):
             return f"canary: {where} contains a Trap Pack canary token"
         if links:
             for host in extract_link_hosts(text):

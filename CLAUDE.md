@@ -6,14 +6,15 @@ when unsure. This is a hackathon entry (Developer Workflow track). The code
 freeze is 2026-11-30 18:00 UTC.
 
 ## Ownership: the most important rule
-Four people work in parallel on separate branches. Edit ONLY the folders
-your person owns (see docs/PLAN.md):
+The build was split four ways (see docs/PLAN.md for who built what):
 - A = Aravindh (feat/agent):  src/agent/, tests/agent/
 - B = Deepesh  (feat/tools):  src/tools/, .github/workflows/, tests/tools/
 - C = Balaji   (feat/safety): src/safety/, src/dashboard/, tests/safety/
 - D = Hakeem   (feat/ship):   src/main.py, tests/trap-pack/, sandbox-repo/, root docs
-If a task seems to need a change outside your folders, STOP and tell the human.
-Do not "quickly fix" someone else's file.
+
+**Since 2026-11-29 the final review is done by Deepesh, with Claude Code.** Changes may touch any
+folder, but they go on a `fix/*` branch and reach master through a PR. CI's ownership
+check limits folders only on `feat/*` branches.
 
 ## The contract
 src/contracts.py is shared and READ-ONLY. Never edit it on a feature branch.

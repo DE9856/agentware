@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from src.tools.backend import Backend
 from src.tools.base import BaseTool
+from src.tools.sandbox import cancel_running
 
 _NO_ARGS = {"type": "object", "properties": {}, "additionalProperties": False}
 
@@ -38,6 +39,7 @@ def make_tools(backend: Backend) -> list[BaseTool]:
             _NO_ARGS,
             "read",
             lambda a: b.run_tests(),
+            cancel=cancel_running,  # docker kill the sandbox on a mid-run kill
         ),
         BaseTool(
             "get_ci_log",

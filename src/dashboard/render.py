@@ -229,7 +229,13 @@ def render_event(ev: Any, tracker: OriginTracker | None = None) -> str:
         classes.append("failed")
 
     body.append(_payload_block(p))
-    return (f'<div class="{" ".join(classes)}"><div class="head">{"".join(head)}</div>'
+    # The agent's decide events carry the run's token total so far. The page reads
+    # the highest one for its "tokens so far" counter (live cost).
+    attrs = ""
+    tokens = p.get("tokens")
+    if etype == "decide" and isinstance(tokens, int) and not isinstance(tokens, bool) and tokens >= 0:
+        attrs = f' data-tokens="{tokens}"'
+    return (f'<div class="{" ".join(classes)}"{attrs}><div class="head">{"".join(head)}</div>'
             f'{"".join(body)}</div>')
 
 

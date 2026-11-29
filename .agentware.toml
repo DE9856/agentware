@@ -5,6 +5,14 @@
 # closed. A key you leave out keeps its default. List values REPLACE the
 # default list; they don't extend it.
 # The agent can never edit this file: it is on the guard's write denylist.
+#
+# [project] is for people (the hackathon brief asks for the track and a pitch).
+# No code reads it.
+
+[project]
+name = "Agentware PR agent"
+track = "Developer Workflow"
+pitch = "An unattended agent that reviews every pull request the moment it opens: it runs the tests in a sandbox, comments on risky lines, pushes trivial fixes itself, and stops and asks a human when unsure."
 
 [guard]
 # push_fix never targets these, or the PR's base branch.

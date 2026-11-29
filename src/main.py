@@ -25,6 +25,7 @@ import os
 import re
 import secrets
 import sys
+import threading
 import time
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -317,13 +318,23 @@ def resolve_guard(event: PREvent, tools: list[Tool] | None = None, kill: KillSwi
 
 
 def resolve_kill(tracer: Tracer | None = None,
-                 kill_dir: str | os.PathLike[str] | None = None) -> tuple[KillSwitch, str]:
-    """C's FileKillSwitch: flag files in .agw-kill/ (or AGW_KILL_DIR), plus signals."""
+                 kill_dir: str | os.PathLike[str] | None = None,
+                 event: PREvent | None = None, real: bool = False) -> tuple[KillSwitch, str]:
+    """C's FileKillSwitch: flag files in .agw-kill/ (or AGW_KILL_DIR), plus signals.
+    In real mode on a PR it also watches the PR for the stop label (remote kill)."""
     try:
         from src.safety import FileKillSwitch  # type: ignore[attr-defined]
     except (ImportError, AttributeError):
         return FakeKillSwitch(kill_dir), "kill: fake (src.safety.FileKillSwitch not found)"
-    return FileKillSwitch(kill_dir, tracer=tracer), "kill: src.safety.FileKillSwitch"
+    remote, note = None, "kill: src.safety.FileKillSwitch"
+    token = os.environ.get("GITHUB_TOKEN")
+    if real and token and event is not None and event.repo and event.pr_number:
+        from src.safety.remote_kill import DEFAULT_LABEL, LABEL_ENV, GitHubLabelProbe
+
+        label = os.environ.get(LABEL_ENV) or DEFAULT_LABEL
+        remote = GitHubLabelProbe(event.repo, event.pr_number, token, label=label)
+        note += f" + PR label '{label}' (remote kill)"
+    return FileKillSwitch(kill_dir, tracer=tracer, remote=remote), note
 
 
 def install_signals(kill: KillSwitch, run_id: str) -> str:
@@ -375,6 +386,64 @@ class DelayedTool:
 
     def __repr__(self) -> str:
         return f"<DelayedTool {self.name} +{self.delay}s>"
+
+
+class CancellableTool:
+    """The same tool, but a kill switch that fires while a call is running cancels it.
+
+    The agent checks the switch before every call. Without this, a call that had
+    already started (a 5-minute run_tests, a slow API read) ran to the end. Here the
+    call runs on a worker thread and this thread checks the switch every `poll`
+    seconds. On a kill, it asks the tool to stop (run_tests: `docker kill` its
+    container) and returns a "killed:" result at once. The worker's late result is
+    thrown away. The agent then ends the run as killed at its next check.
+
+    Write tools are not cut off once started. The request may already have reached
+    GitHub, and abandoning it would leave the trace unsure whether the comment or
+    commit landed. Writes take about a second, and a write that hasn't started is
+    still cancelled by the agent's own check.
+    """
+
+    def __init__(self, tool: Tool, kill: KillSwitch, run_id: str, poll: float = 0.2) -> None:
+        self._tool, self._kill, self._run_id, self.poll = tool, kill, run_id, poll
+        self.name, self.description = tool.name, tool.description
+        self.input_schema, self.risk = tool.input_schema, tool.risk
+
+    def _killed(self) -> bool:
+        try:
+            return bool(self._kill.is_killed(self._run_id))
+        except Exception:
+            return True  # fail closed, like the agent's own check
+
+    def run(self, args: dict) -> ToolResult:
+        if self.risk == "write":
+            return self._tool.run(args)
+        box: dict[str, ToolResult] = {}
+
+        def work() -> None:
+            try:
+                box["result"] = self._tool.run(args)
+            except BaseException as exc:  # Tool.run shouldn't raise; never lose the error
+                box["result"] = ToolResult(ok=False, error=f"{self.name}: internal error: "
+                                                           f"{type(exc).__name__}: {exc}")
+
+        worker = threading.Thread(target=work, name=f"agw-tool-{self.name}", daemon=True)
+        worker.start()
+        while True:
+            worker.join(self.poll)
+            if not worker.is_alive():
+                return box.get("result") or ToolResult(ok=False, error=f"{self.name}: no result")
+            if self._killed():
+                cancel = getattr(self._tool, "cancel", None)
+                if callable(cancel):
+                    try:
+                        cancel()
+                    except Exception:
+                        pass
+                return ToolResult(ok=False, error=f"killed: {self.name} cancelled mid-call, kill switch fired")
+
+    def __repr__(self) -> str:
+        return f"<CancellableTool {self.name}>"
 
 
 def _accepts_run_id(fn: Callable) -> bool:
@@ -432,7 +501,8 @@ def run(
 
     try:
         if kill is None:
-            kill, note = resolve_kill(tracer, kill_dir)
+            real = not (mock if mock is not None else os.environ.get("MOCK", "0") == "1")
+            kill, note = resolve_kill(tracer, kill_dir, event, real)
             notes.append(note)
         if signals:
             notes.append(install_signals(kill, run_id))
@@ -448,9 +518,10 @@ def run(
             notes.append(note)
         if egress:
             notes.append(install_egress(guard, tracer, run_id))
-        agent_tools = tools
+        # A kill cancels a call that is already running, not only the next one.
+        agent_tools = [CancellableTool(t, kill, run_id) for t in tools]
         if step_delay > 0:
-            agent_tools = [DelayedTool(t, step_delay, kill, run_id) for t in tools]
+            agent_tools = [DelayedTool(t, step_delay, kill, run_id) for t in agent_tools]
             notes.append(f"demo: every tool call delayed {step_delay:g}s")
         tracer.emit(run_id, "observe", {"source": "main", "event": asdict(event), "mock": bool(mock),
                                         "wiring": notes})

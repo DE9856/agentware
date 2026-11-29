@@ -110,6 +110,7 @@ class FileKillSwitch:
         tracer: Any = None,
         poll_all: bool = True,
         environ: dict[str, str] | None = None,
+        remote: Callable[[], dict[str, str] | None] | None = None,
     ) -> None:
         env = os.environ if environ is None else environ
         if kill_dir is None:
@@ -117,6 +118,9 @@ class FileKillSwitch:
         self.kill_dir = Path(kill_dir)
         self.tracer = tracer
         self.poll_all = poll_all
+        # Optional remote trigger (remote_kill.GitHubLabelProbe): asked after the flag
+        # files, returns kill info or None. It rate-limits itself and never raises.
+        self.remote = remote
         self._known = tuple(sorted(set(known_secrets_from_env(environ)), key=len, reverse=True))
         self._lock = threading.Lock()
         # Plain dict/set operations only: a signal handler writes to these
@@ -225,6 +229,15 @@ class FileKillSwitch:
                 return {"source": "error", "by": "killswitch",
                         "reason": f"killswitch_error: {exc.__class__.__name__} checking {path.name}"}
             return {"source": source, **self._read_flag(path)}
+        if self.remote is not None:
+            try:
+                info = self.remote()
+            except Exception:
+                info = None
+            if info:
+                return {"source": _clip(info.get("source") or "remote", 32),
+                        "by": _clip(info.get("by") or "remote", 64),
+                        "reason": self._clean(info.get("reason", ""))}
         return None
 
     def _read_flag(self, path: Path) -> dict[str, str]:

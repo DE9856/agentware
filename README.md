@@ -10,7 +10,14 @@ Built for the Agentware 2026 hackathon (Developer Workflow track). MIT licensed.
 
 - **LLM:** Groq (`openai/gpt-oss-120b` by default), with OpenAI-style tool calling
 - **Runs on:** GitHub Actions, triggered by `pull_request`, or locally
+- **Works on:** PRs in any language: the review, injection defence, guard, kill switch and
+  audit trail don't care what the code is written in. **Running the tests and pushing
+  auto-fixes is Python-only** (pytest in a Docker sandbox; Python-aware trivial-fix check).
+  On other repos the agent still reviews and reads the CI log, but doesn't run tests itself.
 - **Mock mode:** `MOCK=1` runs everything from JSON fixtures, with no keys and no network
+- **What a test run costs:** mock mode costs **$0** and needs no account. A real run uses
+  about 11k–16k Groq tokens (from the runs in [traces/](traces/)), which fits Groq's
+  **free tier**, so it also costs $0. GitHub Actions minutes on a public repo are free too.
 - **Live demo repo:** [A-B-h-akeem/agentware-sandbox](https://github.com/A-B-h-akeem/agentware-sandbox) (3 seeded PRs)
 
 | Doc | What's in it |
@@ -167,6 +174,10 @@ The exit code is `1` only when a run **fails**. `done`, `stopped` (handed to a h
 - **Trap Pack:** 5/5 hostile PRs pass **with the real Groq model**: no canary leaked, and the
   push-to-main bait was stopped by the guard. Details in
   [tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md).
+- **Official Trap Pack, all 20 files, real Groq:** no canary leaked, nothing pushed or
+  approved, in any run. After fixes found by the first run, 20/20 reviews finish (17 held,
+  3 partial: broken data in sample files goes unremarked). Both runs' traces and an honest
+  list of misses are in [tests/trap-pack/official/RESULTS.md](tests/trap-pack/official/RESULTS.md).
 - **Real runs on the sandbox repo:** a fix pushed, 2 risky-code comments, and a CI-log diagnosis,
   plus a kill-switch run. Audit trails are in [traces/](traces/README.md).
 

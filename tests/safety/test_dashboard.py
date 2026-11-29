@@ -174,6 +174,26 @@ def test_kill_row():
     assert "source=signal" in out and "signal=SIGINT" in out
 
 
+def test_decide_row_carries_token_total_for_live_cost():
+    out = render_event(ev("decide", {"step": 2, "tokens": 6492, "tool_calls": ["get_file"]}))
+    assert re.match(r'<div class="[^"]*" data-tokens="6492">', out)
+
+
+@pytest.mark.parametrize("tokens", ['1" onmouseover="x', -5, True, 1.5, None, "12"])
+def test_token_attribute_only_for_real_counts(tokens):
+    assert "data-tokens" not in render_event(ev("decide", {"tokens": tokens}))
+
+
+def test_token_attribute_only_on_decide_rows():
+    assert "data-tokens" not in render_event(ev("tool_call", {"name": "x", "tokens": 5}))
+
+
+def test_page_shows_token_counter():
+    from pathlib import Path
+    page = (Path(render.__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+    assert 'id="n-tokens"' in page
+
+
 def test_unknown_type_marked_not_dropped():
     out = render_event(ev("weird", {"x": 1}, unknown_type=True))
     assert "type-other" in classes(out) and "badge unknown" in out and "weird" in out

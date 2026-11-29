@@ -50,12 +50,22 @@ class BaseTool:
         input_schema: dict,
         risk: Literal["read", "write"],
         handler: Callable[[dict], Any],
+        cancel: Callable[[], Any] | None = None,
     ) -> None:
         self.name = name
         self.description = description
         self.input_schema = input_schema
         self.risk = risk
         self._handler = handler
+        self._cancel = cancel
+
+    def cancel(self) -> None:
+        """Stop a call of this tool that is still running (the kill switch fired). Never raises."""
+        if self._cancel is not None:
+            try:
+                self._cancel()
+            except Exception:
+                pass
 
     def run(self, args: dict) -> ToolResult:
         if args is None:
